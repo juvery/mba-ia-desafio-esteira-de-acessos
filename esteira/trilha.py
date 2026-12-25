@@ -15,7 +15,7 @@ from .config import BANCO_TRILHA
 _conexao: sqlite3.Connection | None = None
 
 
-def _banco() -> sqlite3.Connection:
+def banco() -> sqlite3.Connection:
     global _conexao
     if _conexao is None:
         BANCO_TRILHA.parent.mkdir(exist_ok=True)
@@ -31,7 +31,7 @@ def _banco() -> sqlite3.Connection:
 
 def registrar(pedido_id: str, etapa: str, detalhe: dict[str, Any]) -> None:
     horario = datetime.now().astimezone().isoformat(timespec="milliseconds")
-    _banco().execute(
+    banco().execute(
         "INSERT INTO trilha (pedido_id, horario, etapa, detalhe) VALUES (?, ?, ?, ?)",
         (pedido_id, horario, etapa, json.dumps(detalhe, ensure_ascii=False)),
     )
@@ -39,7 +39,7 @@ def registrar(pedido_id: str, etapa: str, detalhe: dict[str, Any]) -> None:
 
 def listar(pedido_id: str, etapa: str | None = None) -> list[dict[str, Any]]:
     """Os itens do pedido em ordem, de todas as etapas ou de uma só."""
-    linhas = _banco().execute(
+    linhas = banco().execute(
         "SELECT horario, etapa, detalhe FROM trilha"
         " WHERE pedido_id = ? AND (? IS NULL OR etapa = ?) ORDER BY seq",
         (pedido_id, etapa, etapa),

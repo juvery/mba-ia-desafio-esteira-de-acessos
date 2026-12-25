@@ -1,10 +1,12 @@
 """Garantia 3: cada acesso é criado ou revogado uma vez só, mesmo com os sistemas falhando.
 
 A regra é a mesma nos quatro sistemas: consultar o estado atual antes de escrever e escrever só o
-que falta. Depois de um erro, ninguém presume se a escrita valeu ou não: o nó do workflow roda de
-novo e a consulta responde.
+que falta. Depois de um erro, ninguém presume se a escrita valeu ou não: a tentativa seguinte começa
+pela consulta, e ela responde. A criação é repetida pelo nó do workflow, com limite; a revogação
+insiste aqui mesmo, até o sistema voltar.
 """
 
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -20,8 +22,12 @@ from .config import URL_SISTEMAS
 _http = httpx.AsyncClient(base_url=URL_SISTEMAS, timeout=30)
 
 
+# Espera entre as tentativas de um desligamento, em segundos: começa curta e cresce até o teto.
+ESPERA_INICIAL, ESPERA_MAXIMA = 0.5, 4.0
+
+
 class SistemaInstavel(Exception):
-    """Falha passageira ou de efeito incerto: o nó repete, começando por uma nova consulta."""
+    """Falha passageira ou de efeito incerto: vale repetir, começando por uma nova consulta."""
 
 
 class SistemaRecusou(Exception):
@@ -163,7 +169,23 @@ async def criar_acessos(sistema: Sistema, pedido: str, email: str, recursos: lis
 
 
 async def revogar_acessos(sistema: Sistema, pedido: str, email: str, recursos: list[str]) -> None:
-    """Remove tudo o que a pessoa tem hoje. Pode rodar quantas vezes for preciso."""
+    """Remove tudo o que a pessoa tem hoje e insiste enquanto o sistema estiver instável.
+
+    Não há limite de tentativas: desistir deixaria um ex-funcionário com acesso. `SistemaRecusou` e
+    erros de programação não são repetidos.
+    """
+    espera = ESPERA_INICIAL
+    while True:
+        try:
+            return await _revogar_o_que_restar(sistema, pedido, email, recursos)
+        except SistemaInstavel:
+            await asyncio.sleep(espera)
+            espera = min(espera * 1.5, ESPERA_MAXIMA)
+
+
+async def _revogar_o_que_restar(
+    sistema: Sistema, pedido: str, email: str, recursos: list[str]
+) -> None:
     mudancas = _Mudancas(pedido, sistema.nome, "acesso_revogado")
     atuais = await sistema.consultar(pedido, email, recursos)
     for alvo, recurso in mudancas.incertas().items():

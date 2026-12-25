@@ -47,7 +47,7 @@ cargo e nível. Ele devolve o esquema `Leitura`, que não tem campo para acesso 
 | Nó | O que faz | Por que existe |
 |---|---|---|
 | `preparar_leitura` | Monta a mensagem do agente: o pedido, ou a pergunta com a resposta | O agente recebe só o que precisa ler agora |
-| `conferir_pedido` | Confere cada trecho no texto e no diretório, por MCP, e calcula o e-mail | Transforma o que o modelo leu em dado confiável, ou em pergunta |
+| `conferir_pedido` | Confere cada trecho no texto e no diretório, por MCP, calcula o e-mail e o reserva para a pessoa | Transforma o que o modelo leu em dado confiável, ou em pergunta |
 | `perguntar_ao_rh` | Pausa com `RequestInput` do tipo `dado_faltante` | O ciclo se repete até o pedido ficar completo |
 | `planejar` | Aplica a política e monta o plano de cada sistema | Escolhe entre criar os não sensíveis, criar os sensíveis e revogar tudo |
 | `email`, `github`, `chat`, `nuvem` | Executam o plano, cada um no seu sistema | Um nó por sistema dá paralelismo e repetição independentes |
@@ -69,6 +69,8 @@ repetição e de registro existem uma vez só.
   impede que duas respostas iguais entrem juntas.
 - **Trilha** ([`esteira/trilha.py`](esteira/trilha.py)): tabela só de inclusão em `var/trilha.db`. Os
   campos `criados` e `revogados` da API saem dela.
+- **Titulares** ([`esteira/titulares.py`](esteira/titulares.py)): tabela em `var/trilha.db` que liga cada
+  e-mail à pessoa admitida com ele. O diretório é somente leitura e não conhece quem entrou por aqui.
 - **Diretório** ([`esteira/diretorio.py`](esteira/diretorio.py)): cliente MCP. Nenhum arquivo da solução
   lê `dados/diretorio.json`.
 
@@ -77,19 +79,33 @@ repetição e de registro existem uma vez só.
 - **A saída do agente não chega ao plugin como saída de nó.** O `PluginTrilha` registra textos, perguntas,
   respostas e erros. A leitura do agente e a decisão do gestor são registradas nos nós, e as chamadas
   HTTP, no cliente dos sistemas.
-- **Um nó que esgota o `RetryConfig` derruba o workflow e cancela os irmãos.** Na última tentativa, o nó
-  devolve o erro em vez de levantar. Os outros três sistemas terminam, e `avaliar` marca o pedido como
-  `falhou`.
-- **A repetição roda o nó inteiro de novo.** Por isso cada nó de sistema começa consultando o estado
-  atual, e o que ficou incerto fica anotado na trilha.
+- **Um nó que esgota o `RetryConfig` derruba o workflow e cancela os irmãos.** Na última tentativa de
+  criar, ou diante de uma recusa, o nó devolve o erro em vez de levantar. Os outros três sistemas
+  terminam, e `avaliar` marca o pedido como `falhou`.
+- **O `RetryConfig` sempre tem um limite, e o desligamento não pode ter.** A revogação insiste num laço
+  dentro do próprio nó (`revogar_acessos`), sem parar os outros ramos.
+- **A repetição roda o nó inteiro de novo.** Por isso cada tentativa começa consultando o estado atual, e
+  o que ficou incerto fica anotado na trilha.
+- **`get_session` ignora espaços em volta do id.** A função `_sessao`, em
+  [`esteira/pedidos.py`](esteira/pedidos.py), exige o id exato. Sem isso, `%20<id>` abriria o mesmo pedido
+  com outra trava e uma trilha vazia.
 
 ### Decisões que o enunciado deixou abertas
 
-- **Trecho que não corresponde exatamente ao diretório vira pergunta.** A comparação ignora acento,
-  maiúscula, gênero e plural ("engenheira de software" é `engenheiro-de-software`), mas "dev" ou "Risco
-  Operacional" geram pergunta.
-- **Limite de repetição:** até 40 tentativas por sistema, cerca de três minutos. Se um sistema continuar
-  fora, o pedido termina como `falhou`. Um novo pedido igual faz só o que faltou.
+- **Trecho que não corresponde ao diretório vira pergunta.** A comparação é por palavra inteira e ignora
+  acento e maiúscula. Cargo e nível também aceitam gênero e plural ("engenheira de software" é
+  `engenheiro-de-software`). "Dev", "plen" ou "Risco Operacional" geram pergunta.
+- **Nome de pessoa tem de bater por completo.** Se a leitura trocar ou cortar o nome ("Marcos Vieira" num
+  texto que diz "Marco Vieira" ou "Marcos Vieira Neto"), o fluxo pergunta. Se o RH citar outro nome no
+  meio do pedido, o anterior deixa de valer e o fluxo pergunta de quem é o pedido.
+- **Duas pessoas com o mesmo e-mail:** a regra do endereço usa só o primeiro nome e o último sobrenome.
+  Quando ele já é de outra pessoa admitida aqui, o fluxo avisa e pergunta quem está entrando. Escrever o
+  nome da mesma pessoa de outro jeito também gera a pergunta.
+- **Admissão com sistema fora do ar:** até 40 tentativas por sistema, cerca de três minutos. Se ele
+  continuar fora, o pedido termina como `falhou`. Um novo pedido igual faz só o que faltou.
+- **Desligamento com sistema fora do ar:** insiste sem limite, com até 4 s entre as tentativas. A chamada
+  que abriu o pedido, e as consultas a ele, só respondem quando o sistema voltar. Uma recusa definitiva
+  (como `400` ou `403`) não é repetida: os outros sistemas terminam e o pedido fica como `falhou`.
 - **Gemini fora do ar:** depois de cinco tentativas o pedido termina como `falhou`, sem nada criado
   naquele momento. Basta abrir outro.
 - **Admitir quem já está ativo** está fora do escopo, mas gera pergunta, para que um homônimo não receba
@@ -110,12 +126,18 @@ repetição e de registro existem uma vez só.
 **Por que não depende do modelo:** a lista sai de `dados/politica.json`, a partir do time e do nível. O
 esquema `Leitura` não tem campo de acesso, então um pedido que diga "dê deploy-producao" não tem por onde
 entrar. O time e o nível também não são escolha do modelo: em
-[`esteira/leitura.py`](esteira/leitura.py), `_conferir_admissao` só aceita um trecho que esteja no texto
-do RH e que corresponda a um item do diretório.
+[`esteira/leitura.py`](esteira/leitura.py), `_conferir_admissao` só aceita um trecho que corresponda a um
+item do diretório (`achado`) e que esteja no texto do RH (`citado`).
 
 ```python
-        if _citado(trecho, termos):
-            achado = next((o for o in opcoes if _termos(o["nome"]) == _termos(trecho)), None)
+            citado = any(_achar(termos, p) is not None for p in padroes)
+```
+
+Os acessos também não podem ir para a conta de outra pessoa. `_conferir_titular`, em
+[`esteira/workflow.py`](esteira/workflow.py), reserva o e-mail antes da primeira escrita:
+
+```python
+        titular = titulares.reservar(email, pessoa, pedido_id)
 ```
 
 ### 2. Nada sensível sem o gestor
@@ -149,15 +171,16 @@ encontrada, e a API devolve `409`.
 ```
 
 `atuais` vem de uma consulta feita no começo de cada tentativa. Se a escrita valeu e a resposta foi `504`,
-o nó roda de novo, a consulta encontra o acesso e nada é escrito. Isso protege até a nuvem, que não tem
+a tentativa seguinte começa de novo, a consulta encontra o acesso e nada é escrito. Isso protege até a nuvem, que não tem
 chave de idempotência. O chat tem uma segunda proteção, em `Chat.criar`:
 
 ```python
         chave = {"Idempotency-Key": f"{pedido}:{canal}:{email}"}
 ```
 
-A política de repetição é a constante `REPETICAO`, em [`esteira/workflow.py`](esteira/workflow.py). Ela só
-vale para `SistemaInstavel`: falta de resposta, erro `5xx` ou um estado diferente do consultado.
+A política de repetição da criação é a constante `REPETICAO`, em
+[`esteira/workflow.py`](esteira/workflow.py). A da revogação está na garantia 5. As duas só valem para
+`SistemaInstavel`: falta de resposta, erro `5xx`, `429` ou um estado diferente do consultado.
 
 **Por que não depende do modelo:** as chamadas aos sistemas acontecem em nós de código, depois que o
 agente terminou. O modelo não tem ferramenta que escreva.
@@ -177,7 +200,16 @@ Dentro de um sistema, as escritas são em sequência.
 
 ### 5. Desligamento não deixa sobra
 
-[`esteira/sistemas.py`](esteira/sistemas.py), função `revogar_acessos`:
+[`esteira/sistemas.py`](esteira/sistemas.py), função `revogar_acessos`, que insiste até o sistema voltar:
+
+```python
+        try:
+            return await _revogar_o_que_restar(sistema, pedido, email, recursos)
+        except SistemaInstavel:
+            await asyncio.sleep(espera)
+```
+
+E `_revogar_o_que_restar`, que faz cada tentativa:
 
 ```python
     for alvo, recurso in atuais.items():
@@ -187,11 +219,10 @@ Dentro de um sistema, as escritas são em sequência.
 
 `atuais` é o que a pessoa tem de fato, e não o que o cargo dela previa. A busca cobre todos os times e
 canais da política, inclusive os sensíveis (`recursos_conhecidos`, em
-[`esteira/politica.py`](esteira/politica.py)). Na nuvem, cobre todas as atribuições do e-mail. Um sistema
-fora do ar repete até voltar, no mesmo limite da garantia 3.
+[`esteira/politica.py`](esteira/politica.py)). Na nuvem, cobre todas as atribuições do e-mail.
 
-**Por que não depende do modelo:** ele só lê o nome. O e-mail usado na remoção é o do colaborador ativo
-encontrado no diretório (`_conferir_desligamento`, em [`esteira/leitura.py`](esteira/leitura.py)). Se o
+**Por que não depende do modelo:** ele só lê o nome, e `_identificar` confere se é o nome completo que o RH
+escreveu. O e-mail usado na remoção é o do colaborador ativo encontrado no diretório (`_conferir_desligamento`, em [`esteira/leitura.py`](esteira/leitura.py)). Se o
 nome não for encontrado, o fluxo pergunta em vez de remover, e toda remoção leva esse e-mail ou um id
 listado por ele.
 
@@ -229,7 +260,11 @@ uv run nimbus-diretorio     # http://localhost:8765/mcp
 uv run python -m esteira    # http://localhost:8000
 ```
 
-Para parar a API, use Ctrl+C. Para retomar os pedidos em espera, suba com o mesmo comando.
+### Parar e retomar
+
+Pare só a API, com Ctrl+C, e suba de novo com `uv run python -m esteira`. Os pedidos em espera continuam de
+onde pararam. Não apague `var/` nem chame `/admin/reset`: os acessos já criados vivem na memória do
+`nimbus-sistemas`, que precisa continuar no ar.
 
 ### Usar
 
@@ -247,4 +282,30 @@ curl http://localhost:8000/pedidos/<pedido_id>/trilha
 A chamada devolve quando o pedido conclui ou para numa pergunta. Com os sistemas no ar, uma admissão leva
 de 3 a 5 segundos. A documentação interativa fica em <http://localhost:8000/docs>.
 
-Para recomeçar do zero, pare a API e apague `var/sessoes.db` e `var/trilha.db`.
+### Recomeçar do zero
+
+Só em ambiente de teste, porque apaga os pedidos, a trilha de auditoria e os titulares dos e-mails.
+
+1. Pare a API.
+2. Guarde uma cópia de `var/`, se precisar do histórico, e apague `var/sessoes.db` e `var/trilha.db`.
+3. Com o `nimbus-sistemas` no ar, devolva os sistemas ao estado inicial:
+
+   ```
+   curl -X POST http://localhost:8100/admin/reset
+   ```
+
+4. Suba a API de novo.
+
+O passo 3 restaura os acessos iniciais e limpa as falhas e o registro de chamadas dos simuladores. Ele não
+mexe nos bancos da API nem em `var/diretorio-consultas.log`, e os bancos não mexem nos simuladores: por isso
+são necessários os dois.
+
+### Testes
+
+```
+uv run pytest                   # os simuladores, do repositório base
+uv run pytest testes_esteira    # a esteira
+```
+
+Os testes da esteira sobem a API e os simuladores em portas livres, com bancos temporários. Só o modelo é
+trocado, por leituras prontas, então eles não usam a chave nem a cota.

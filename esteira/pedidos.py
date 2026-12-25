@@ -43,8 +43,9 @@ class RespostaInvalida(Exception):
 
 
 async def _sessao(pedido_id: str) -> Session:
+    """A sessão com exatamente esse id. O ADK também acha " id ", que aqui é outro pedido."""
     sessao = await _sessoes.get_session(app_name=APP, user_id=USUARIO, session_id=pedido_id)
-    if sessao is None:
+    if sessao is None or sessao.id != pedido_id:
         raise PedidoInexistente
     return sessao
 

@@ -20,7 +20,9 @@ def main() -> None:
     from .api import app
 
     logging.getLogger("google_adk.google.adk.workflow._node_runner").addFilter(_sem_falha_esperada)
-    uvicorn.run(app, host=HOST, port=PORTA)
+    # O limite no encerramento evita que um desligamento em andamento, que insiste sem prazo,
+    # prenda o Ctrl+C.
+    uvicorn.run(app, host=HOST, port=PORTA, timeout_graceful_shutdown=5)
 
 
 if __name__ == "__main__":

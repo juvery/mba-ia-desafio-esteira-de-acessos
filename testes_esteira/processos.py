@@ -1,0 +1,87 @@
+"""Processos usados pelos testes. Uso: python processos.py <sistemas|diretorio|api> <pasta> <portas>
+
+A API é a de verdade, com o ADK, os bancos e as chamadas reais. Só o modelo é trocado: cada leitura
+sai de <pasta>/leituras.json. Assim os testes não gastam cota nem dependem do que o Gemini responde.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(RAIZ))
+
+# Os simuladores rodam em processos à parte, só com a porta e o log trocados. A pasta nimbus/ não
+# muda, e a esteira continua sem importar nada dela.
+SIMULADORES = {
+    "sistemas": "import nimbus.sistemas as s; s.PORTA = {porta}; s.main()",
+    "diretorio": (
+        "import pathlib, nimbus.diretorio_mcp as d; d.mcp.settings.port = {porta};"
+        " d.CAMINHO_LOG = pathlib.Path({log!r}); d.main()"
+    ),
+}
+
+
+def comando(nome: str, pasta: Path, porta: int, *outras: int) -> list[str]:
+    if nome in SIMULADORES:
+        codigo = SIMULADORES[nome].format(porta=porta, log=str(pasta / "consultas.log"))
+        return [sys.executable, "-c", codigo]
+    return [sys.executable, __file__, str(pasta), str(porta), *map(str, outras)]
+
+
+def subir(nome: str, pasta: Path, porta: int, *outras: int) -> subprocess.Popen[bytes]:
+    with (pasta / f"{nome}.log").open("ab") as log:
+        return subprocess.Popen(
+            comando(nome, pasta, porta, *outras), cwd=RAIZ, stdout=log, stderr=log
+        )
+
+
+def _api(pasta: Path, porta: int, sistemas_: int, diretorio: int) -> None:
+    from esteira import config
+
+    config.PASTA_VAR = pasta
+    config.BANCO_SESSOES, config.BANCO_TRILHA = pasta / "sessoes.db", pasta / "trilha.db"
+    config.URL_SISTEMAS = f"http://127.0.0.1:{sistemas_}"
+    config.URL_DIRETORIO = f"http://127.0.0.1:{diretorio}/mcp"
+
+    import httpx
+    import uvicorn
+    from google.adk.models import BaseLlm, LlmResponse
+    from google.genai import types
+
+    from esteira import leitura
+
+    class Roteiro(BaseLlm):
+        async def generate_content_async(self, llm_request, stream=False):
+            arquivo = pasta / "leituras.json"
+            proxima, *resto = json.loads(arquivo.read_text(encoding="utf-8"))
+            arquivo.write_text(json.dumps(resto), encoding="utf-8")
+            parte = types.Part(text=json.dumps(proxima))
+            yield LlmResponse(content=types.Content(role="model", parts=[parte]))
+
+    leitura.leitor.model = Roteiro(model="roteiro")
+    from esteira import sistemas, workflow  # depois da troca: o grafo copia o agente ao ser montado
+
+    class Recusa(httpx.AsyncHTTPTransport):
+        """Com o arquivo <pasta>/recusar, as remoções de e-mail são negadas. Os simuladores não têm
+        esse modo de falha."""
+
+        async def handle_async_request(self, request):
+            remocao = request.method == "DELETE" and request.url.path.startswith("/email")
+            if remocao and (pasta / "recusar").exists():
+                return httpx.Response(403, text="remoção negada", request=request)
+            return await super().handle_async_request(request)
+
+    sistemas._http = httpx.AsyncClient(base_url=config.URL_SISTEMAS, transport=Recusa(), timeout=30)
+    # Só o tempo de espera encolhe; o número de tentativas é o da aplicação.
+    sistemas.ESPERA_INICIAL = sistemas.ESPERA_MAXIMA = 0.02
+    workflow.REPETICAO.initial_delay = workflow.REPETICAO.max_delay = 0.02
+
+    from esteira.api import app
+
+    uvicorn.run(app, host="127.0.0.1", port=porta)
+
+
+if __name__ == "__main__":
+    _api(Path(sys.argv[1]), *map(int, sys.argv[2:]))

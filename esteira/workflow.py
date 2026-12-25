@@ -8,11 +8,12 @@ from google.adk.events import Event, RequestInput
 from google.adk.workflow import START, FunctionNode, JoinNode, RetryConfig, Workflow
 from google.genai import types
 
-from . import leitura, politica, sistemas, trilha
+from . import leitura, politica, sistemas, titulares, trilha
 from .diretorio import DiretorioIndisponivel
 from .leitura import Leitura, Pedido, leitor
 
-# Repetição de cada sistema: espera de 0,5 s que cresce até 4 s, por cerca de três minutos.
+# Repetição da criação em cada sistema: espera de 0,5 s que cresce até 4 s, por cerca de três
+# minutos. A revogação não usa este limite: ela insiste até concluir (sistemas.revogar_acessos).
 REPETICAO = RetryConfig(
     max_attempts=40,
     initial_delay=0.5,
@@ -38,15 +39,41 @@ async def conferir_pedido(ctx: Context, node_input: Any) -> Event:
     """Confere a leitura no diretório e decide se dá para seguir ou se falta perguntar."""
     lido = Leitura.model_validate(node_input)
     anterior = Pedido.model_validate(ctx.state.get("pedido") or {})
-    conferencia = await leitura.conferir(lido, ctx.state["texto"], anterior)
-    pedido = conferencia.pedido.model_dump()
+    conferencia = await leitura.conferir(
+        lido, ctx.state["texto"], anterior, ctx.state.get("pergunta") or ""
+    )
     trilha.registrar(ctx.session.id, "leitura_do_agente", lido.model_dump())
+    _conferir_titular(ctx.session.id, conferencia)
+    pedido = conferencia.pedido.model_dump()
     estado = {"pedido": pedido, "email": conferencia.email, "gestor": conferencia.gestor}
     if conferencia.perguntas:
         pergunta = " ".join(conferencia.perguntas)
         return Event(output=pergunta, route="perguntar", state={**estado, "pergunta": pergunta})
     trilha.registrar(ctx.session.id, "pedido_estruturado", {**pedido, "email": conferencia.email})
     return Event(output=pedido, route="planejar", state=estado)
+
+
+def _conferir_titular(pedido_id: str, conferencia: leitura.Conferencia) -> None:
+    """Na admissão, impede que o endereço de uma pessoa receba os acessos de outra.
+
+    O endereço só é reservado quando não falta mais nada, logo antes da primeira escrita.
+    """
+    pessoa, email = conferencia.pedido.pessoa, conferencia.email
+    if conferencia.pedido.tipo != "admissao" or pessoa is None or email is None:
+        return
+    if conferencia.perguntas:
+        titular = titulares.outro_titular(email, pessoa)
+    else:
+        titular = titulares.reservar(email, pessoa, pedido_id)
+    if titular is None:
+        return
+    trilha.registrar(
+        pedido_id, "email_em_uso", {"email": email, "titular": titular, "pessoa": pessoa}
+    )
+    conferencia.perguntas.insert(
+        0, f"{email} já é de {titular}, e não pode ser também de {pessoa}. Quem está entrando?"
+    )
+    conferencia.pedido.pessoa = conferencia.email = None
 
 
 async def perguntar_ao_rh(node_input: str) -> AsyncIterator[RequestInput]:
@@ -82,7 +109,8 @@ def _no_do_sistema(sistema: sistemas.Sistema) -> FunctionNode:
         except (sistemas.SistemaInstavel, sistemas.SistemaRecusou) as erro:
             if REPETICAO.should_retry(erro, ctx.attempt_count):
                 raise
-            # Esgotou: devolve o erro em vez de levantar, para não derrubar os outros três ramos.
+            # Esgotou ou foi recusado: devolve o erro em vez de levantar, para não derrubar os
+            # outros três ramos.
             return {"erro": str(erro)}
         return {"erro": None}
 
