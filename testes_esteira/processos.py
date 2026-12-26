@@ -2,13 +2,16 @@
 
 A API é a de verdade, com o ADK, os bancos e as chamadas reais. Só o modelo é trocado: cada leitura
 sai de <pasta>/leituras.json, e {"presa": true} é uma chamada que nunca responde. Assim os testes
-não gastam cota nem dependem do que o Gemini responde.
+não gastam cota nem dependem do que o Gemini responde. O arquivo <pasta>/recuar, ou uma leitura
+{"recuar": true} antes da verdadeira, faz o relógio da API voltar 5 segundos.
 """
 
 import asyncio
+import contextlib
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -39,7 +42,24 @@ def subir(nome: str, pasta: Path, porta: int, *outras: int) -> subprocess.Popen[
         )
 
 
+def _relogio_que_recua(sinal: Path) -> None:
+    """Troca time.time() deste processo: cada vez que o arquivo aparece, a hora volta 5 segundos."""
+    hora_certa, atraso = time.time, 0
+
+    def hora() -> float:
+        nonlocal atraso
+        if sinal.exists():
+            with contextlib.suppress(OSError):  # o arquivo pode ainda estar aberto no teste
+                sinal.unlink()
+                atraso += 5
+        return hora_certa() - atraso
+
+    time.time = hora
+
+
 def _api(pasta: Path, porta: int, sistemas_: int, diretorio: int) -> None:
+    _relogio_que_recua(pasta / "recuar")  # antes do ADK, que guarda a função ao ser importado
+
     from esteira import config
 
     config.PASTA_VAR = pasta
@@ -58,6 +78,9 @@ def _api(pasta: Path, porta: int, sistemas_: int, diretorio: int) -> None:
         async def generate_content_async(self, llm_request, stream=False):
             arquivo = pasta / "leituras.json"
             proxima, *resto = json.loads(arquivo.read_text(encoding="utf-8"))
+            if "recuar" in proxima:
+                (pasta / "recuar").touch()
+                proxima, *resto = resto
             arquivo.write_text(json.dumps(resto), encoding="utf-8")
             if "presa" in proxima:
                 await asyncio.sleep(3600)

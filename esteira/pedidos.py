@@ -20,7 +20,21 @@ from .workflow import esteira
 APP, USUARIO = "esteira", "rh"
 
 PASTA_VAR.mkdir(exist_ok=True)
-_sessoes = SqliteSessionService(str(BANCO_SESSOES))
+
+
+class _SessoesEmOrdem(SqliteSessionService):
+    """Mantém crescente o horário dos eventos de cada pedido.
+
+    O ADK relê a sessão pela ordem do horário. Se o relógio da máquina recuar no meio do pedido, como
+    pode acontecer no WSL, a resposta pode aparecer antes da pergunta, e a retomada falha.
+    """
+
+    async def append_event(self, session: Session, event: Event) -> Event:
+        event.timestamp = max(event.timestamp, session.last_update_time + 1e-6)
+        return await super().append_event(session, event)
+
+
+_sessoes = _SessoesEmOrdem(str(BANCO_SESSOES))
 _runner = Runner(
     app=App(name=APP, root_agent=esteira, plugins=[trilha.PluginTrilha()]),
     session_service=_sessoes,

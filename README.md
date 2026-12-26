@@ -92,6 +92,10 @@ repetição e de registro existem uma vez só.
 - **`get_session` ignora espaços em volta do id.** A função `_sessao`, em
   [`esteira/pedidos.py`](esteira/pedidos.py), exige o id exato. Sem isso, `%20<id>` abriria o mesmo pedido
   com outra trava e uma trilha vazia.
+- **O `SqliteSessionService` relê os eventos pela ordem do horário.** Se o relógio da máquina voltar no meio de
+  um pedido, como pode acontecer no WSL e no Docker Desktop, a ordem se perde: o pedido falha ou continua à
+  espera da resposta que já recebeu. A classe `_SessoesEmOrdem`, em [`esteira/pedidos.py`](esteira/pedidos.py),
+  mantém o horário sempre crescente dentro de cada pedido.
 
 ### Decisões que o enunciado deixou abertas
 
@@ -100,8 +104,9 @@ repetição e de registro existem uma vez só.
   `engenheiro-de-software`). "Dev", "plen" ou "Risco Operacional" geram pergunta.
 - **Nome do time cortado pela leitura** ("Risco" num texto que diz "Risco Operacional" ou "Gestão de Risco")
   também gera pergunta. O código procura uma palavra com maiúscula colada ao time, ou ligada a ele por "de" ou
-  "e" (`_nome_maior`). Ele não percebe o corte em "risco operacional", "Pagamentos PIX" ou "Risco 2". Uma cidade
-  colada ao time, como em "time de Risco São Paulo", também gera a pergunta.
+  "e" (`_nome_maior`). Ele não percebe o corte em "risco operacional", "Pagamentos PIX", "Risco 2" ou "Dados do
+  Cliente", nem quando a palavra também aparece sozinha no texto, como em "engenheira de dados no time de Dados
+  Corporativos". Uma cidade colada ao time, como em "time de Risco São Paulo", também gera a pergunta.
 - **Tipo corrigido, negado ou incerto vira pergunta.** Se o RH abre um desligamento e depois responde "errei,
   é uma admissão" ou "são férias", o tipo anterior deixa de valer e o fluxo pergunta qual é. O tipo novo não é
   adotado direto, porque uma leitura errada desligaria alguém. Os outros dados ficam guardados. A API não
@@ -121,9 +126,13 @@ repetição e de registro existem uma vez só.
   fluxo pergunta de quem é o pedido.
 - **Correção de nome que a leitura não trouxe.** Nas medições, a resposta "Risco. O nome correto é Carla Mendonça"
   foi lida só como o time, dez vezes em dez. Por isso o código também procura no texto uma parte do nome
-  conhecido junto de outro nome, como "Carla Mendonça" ou "Marco Vieira" (`_cita_nome_parecido`), e pergunta. Ele
-  não percebe um nome sem nada em comum com o anterior nem uma correção toda em minúsculas: aí depende do modelo.
-  Em troca, citar outra pessoa com um nome em comum ("a gestora dele é a Helena Vieira") gera a pergunta.
+  conhecido junto de outro nome, como "Carla Mendonça" ou "Marco Vieira" (`_cita_nome_parecido`), e pergunta. Em
+  troca, citar outra pessoa com um nome em comum ("a gestora dele é a Helena Vieira") gera a pergunta.
+- **Limites da correção de nome.** O código não percebe a que traz só o sobrenome novo ("O sobrenome é Viana, não
+  Vieira"), a que começa a frase com um nome a mais ("João Rodrigo Salles é o nome completo"), a que não tem nada
+  em comum com o nome anterior, nem a escrita toda em minúsculas. Nesses casos, só o modelo pode perceber. Se ele
+  também não perceber, o pedido segue com o nome anterior: cria os acessos dessa pessoa, na admissão, ou os
+  revoga, no desligamento.
 - **Palavra com maiúscula ao lado do nome** pode ser uma parte dele que a leitura cortou, como em "Marcos Vieira
   Neto". Ela gera pergunta, mesmo na linha de baixo ou entre um rótulo e o nome ("Admissão: Contratamos Carla
   Mendes"), porque perguntar é melhor do que desligar a pessoa errada. Não contam as siglas curtas, como "RH",
@@ -267,11 +276,12 @@ canais da política, inclusive os sensíveis (`recursos_conhecidos`, em
 [`esteira/politica.py`](esteira/politica.py)). Na nuvem, cobre todas as atribuições do e-mail.
 
 **Por que não depende do modelo:** ele só lê o tipo e o nome. `_conferir_tipo` não deixa o pedido mudar de
-tipo sem perguntar, `_tem_ressalva` procura no texto a dúvida que o modelo não notou, e `_identificar` confere o nome com o texto do RH: pergunta se perceber que a leitura o
-trocou, o cortou ou deixou de trazer uma correção. O que ela não percebe está em "Decisões que o enunciado deixou
-abertas", acima. O e-mail usado na remoção é o do colaborador ativo encontrado no diretório (`_conferir_desligamento`). Se o nome
-não for encontrado, o fluxo pergunta em vez de remover, e toda remoção leva esse e-mail ou um id listado por
-ele. As três funções estão em [`esteira/leitura.py`](esteira/leitura.py).
+tipo sem perguntar, `_tem_ressalva` procura no texto a dúvida que o modelo não notou, e `_identificar` confere o
+nome com o texto do RH: pergunta se perceber que a leitura o trocou, o cortou ou deixou de trazer uma correção. O
+que elas não percebem está em "Decisões que o enunciado deixou abertas", acima. O e-mail usado na remoção é o do
+colaborador ativo encontrado no diretório (`_conferir_desligamento`). Se o nome não for encontrado, o fluxo
+pergunta em vez de remover, e toda remoção leva esse e-mail ou um id listado por ele. As quatro funções estão em
+[`esteira/leitura.py`](esteira/leitura.py).
 
 ## Como rodar
 

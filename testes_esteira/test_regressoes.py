@@ -669,6 +669,50 @@ def test_leitura_presa_e_repetida(amb):
     assert amb.perfil("iara.lopes@nimbus.dev", "risco", "analista-de-produto", "pleno") == 0
 
 
+# Relógio da máquina que volta no meio do pedido, como o do WSL ao ser corrigido
+
+
+@pytest.mark.parametrize("aprovado", [False, True])
+def test_relogio_que_recua_durante_a_abertura(amb, aprovado):
+    p = amb.abrir(
+        "Admissão da Lia Prates, engenheira de software sênior no time de Plataforma.",
+        {"recuar": True},
+        admissao("Lia Prates", "Plataforma", "engenheira de software", "sênior"),
+    )
+    assert p["pendencia"]["tipo"] == "aprovacao"
+    fim = amb.responder(p, {"aprovado": aprovado}).json()
+    assert (fim["situacao"], fim["pendencia"]) == ("concluido", None)
+    opcoes = [] if aprovado else ["--sem-sensiveis"]
+    perfil = ("plataforma", "engenheiro-de-software", "senior")
+    assert amb.perfil("lia.prates@nimbus.dev", *perfil, *opcoes) == 0
+
+
+def test_relogio_que_recua_antes_da_aprovacao(amb):
+    p = amb.abrir(
+        "Admissão da Noa Telles, engenheira de software sênior no time de Plataforma.",
+        admissao("Noa Telles", "Plataforma", "engenheira de software", "sênior"),
+    )
+    amb.recuar_relogio()
+    fim = amb.responder(p, {"aprovado": True}).json()
+    assert (fim["situacao"], fim["pendencia"]) == ("concluido", None)
+    perfil = ("plataforma", "engenheiro-de-software", "senior")
+    assert amb.perfil("noa.telles@nimbus.dev", *perfil) == 0
+    assert amb.responder(p, {"aprovado": True}).status_code == 409
+
+
+def test_relogio_que_recua_antes_do_dado_que_faltava(amb):
+    p = amb.abrir(
+        "Admissão do Davi Moura, analista de produto pleno.",
+        admissao("Davi Moura", None, "analista de produto", "pleno"),
+    )
+    assert espera_dado(p)
+    amb.recuar_relogio()
+    dado = {"tipo": None, "pessoas": [], "time": "Dados", "cargo": None, "nivel": None}
+    fim = amb.responder(p, {"texto": "É do time de Dados"}, dado).json()
+    assert (fim["situacao"], fim["pendencia"]) == ("concluido", None)
+    assert amb.perfil("davi.moura@nimbus.dev", "dados", "analista-de-produto", "pleno") == 0
+
+
 # Identificador do pedido
 
 

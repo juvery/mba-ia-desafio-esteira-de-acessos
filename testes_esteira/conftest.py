@@ -65,6 +65,9 @@ class Ambiente:
             processo.kill()
             processo.wait()
 
+    def recuar_relogio(self) -> None:
+        (self.pasta / "recuar").touch()
+
     def _roteirizar(self, leituras: tuple[dict[str, Any], ...]) -> None:
         (self.pasta / "leituras.json").write_text(json.dumps(leituras), encoding="utf-8")
 
