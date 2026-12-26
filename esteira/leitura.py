@@ -122,11 +122,21 @@ _FORA_DO_NOME = _TRATAMENTOS.union(
     " acesso acessos github tipo motivo observacao obs urgente time equipe squad area setor"
     " departamento unidade cargo funcao posicao vaga nivel senioridade gestor gestora gerente lider"
     " responsavel matricula telefone celular documento contrato regime modalidade salario".split(),
+    "observacoes comentario comentarios justificativa aviso local empresa filial centro equipamento"
+    " equipamentos solicitante mentor mentora buddy supervisor supervisora coordenador coordenadora"
+    " substitui substituto substituta jornada turno horario endereco".split(),
     "data dia inicio previsao entrada saida primeiro ultimo hoje amanha ela ele entra entrara comeca"
     " comecara inicia iniciara assume atuara trabalhara ficara vai vem sai saira deixa sera precisa"
     " precisamos solicito solicitamos remover revogar retirar favor por como com no na em".split(),
     "tarde noite pessoal senhores obrigado obrigada grato grata att atenciosamente cordialmente abs"
     " abraco abracos recursos humanos nimbus".split(),
+)
+# Rótulos que apresentam a pessoa: "Nome: João Marcos Vieira", "Quem sai: João Marcos Vieira".
+_ROTULOS_DA_PESSOA = set(
+    "nome completo pessoa titular colaborador colaboradora funcionario funcionaria a o empregado"
+    " empregada usuario usuaria admissao contratacao desligamento demissao rescisao entrada saida"
+    " entra entrar entrando sai sair saindo admitido admitida contratado contratada desligado"
+    " desligada demitido demitida".split()
 )
 _USADO = "|"  # ocupa o lugar de um trecho já atribuído a um campo; não casa com palavra nenhuma
 
@@ -218,12 +228,21 @@ def _trecho_do_nome(
     """
     texto = unicodedata.normalize("NFC", texto)
     partes, termos = _separar(texto), palavras(texto)
+    grafias = [p.group().casefold() for p in partes]  # com o acento: "é" não é a ligação "e"
     alheias = alheias.union(nome)
+
+    def vao(i: int) -> str:
+        """O que há no texto entre esta palavra e a anterior."""
+        return texto[partes[i - 1].end() : partes[i].start()] if 0 < i < len(partes) else ""
 
     def colada(i: int) -> bool:
         """Entre esta palavra e a anterior só há espaço, quebra de linha ou um hífen."""
-        vao = texto[partes[i - 1].end() : partes[i].start()] if 0 < i < len(partes) else ""
-        return vao.isspace() or vao == "-"
+        return vao(i).isspace() or vao(i) == "-"
+
+    def apos_rotulo(i: int) -> bool:
+        """A palavra abre o valor de um rótulo da pessoa, sem ser artigo, e segue na mesma linha."""
+        rotulo = ":" in vao(i) and termos[i - 1] in _ROTULOS_DA_PESSOA
+        return rotulo and termos[i] not in _LIGACOES and "\n" not in vao(i + 1)
 
     def de_nome(i: int) -> bool:
         """A maiúscula indica um nome, menos em sigla ("RH") ou se o texto todo está em maiúsculas."""
@@ -234,14 +253,15 @@ def _trecho_do_nome(
 
     def trecho(inicio: int) -> tuple[int, int]:
         fim = seguinte = inicio + len(nome)
-        while colada(seguinte) and colada(seguinte + 1) and termos[seguinte] in _ENTRE_NOMES:
+        while colada(seguinte) and colada(seguinte + 1) and grafias[seguinte] in _ENTRE_NOMES:
             seguinte += 1
         # Sem a maiúscula, o sufixo só vale depois do nome: "o novo júnior Rui Lima" fala do nível.
         if colada(seguinte) and (de_nome(seguinte) or termos[seguinte] in _SUFIXOS):
             fim = seguinte + 1
         # Antes do nome, a maiúscula de começo de frase ("Desligamento Marcos Vieira") não conta.
         depois_da_funcao = bool(funcao) and termos[max(0, inicio - len(funcao)) : inicio] == funcao
-        if colada(inicio) and colada(inicio - 1) and de_nome(inicio - 1) and not depois_da_funcao:
+        ligada = colada(inicio - 1) or apos_rotulo(inicio - 1)
+        if colada(inicio) and ligada and de_nome(inicio - 1) and not depois_da_funcao:
             inicio -= 1
         return inicio, fim
 

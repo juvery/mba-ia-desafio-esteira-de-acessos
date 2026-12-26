@@ -101,16 +101,24 @@ repetição e de registro existem uma vez só.
 - **Tipo corrigido, negado ou incerto vira pergunta.** Se o RH abre um desligamento e depois responde "errei,
   é uma admissão" ou "são férias", o tipo anterior deixa de valer e o fluxo pergunta qual é. O tipo novo não é
   adotado direto, porque uma leitura errada desligaria alguém. Os outros dados ficam guardados. A API não
-  tem cancelamento: um pedido negado fica à espera, sem criar nem remover nada. Quem percebe a correção é o
-  modelo: se ele não a notar, o tipo anterior continua valendo.
-- **Nome de pessoa tem de bater por completo.** Se a leitura trocar ou cortar o nome ("Marcos Vieira" num
-  texto que diz "Marco Vieira" ou "Marcos Vieira Neto"), o fluxo pergunta. Se o RH citar outro nome no
-  meio do pedido, o anterior deixa de valer e o fluxo pergunta de quem é o pedido.
-- **Palavra com maiúscula ao lado do nome** pode ser um sobrenome que a leitura cortou. Ela gera pergunta,
-  mesmo na linha de baixo, porque perguntar é melhor do que desligar a pessoa errada. Não contam as siglas
-  curtas, como "RH", nem rótulos, datas e despedidas comuns, como "Time:", "Último dia" e "Atenciosamente"
-  (`_FORA_DO_NOME`). Num texto todo em maiúsculas ou todo em minúsculas, só sufixos como "Neto" e "Júnior"
-  são percebidos.
+  tem cancelamento: um pedido negado fica à espera, sem criar nem remover nada.
+- **Quem percebe a correção ou a incerteza é o modelo**, e a leitura dele pode variar. Se ele não a notar, o
+  pedido segue: nas medições, a resposta "Risco, sem data ainda porque ela não respondeu à proposta" foi lida
+  duas vezes, em três, só como o time. O contrário também acontece: um pedido certo, mas com a data em aberto
+  ("Data de início a confirmar"), pode ser lido como incerto. Aí o fluxo pergunta o tipo, e basta responder.
+- **Nome de pessoa tem de bater por completo.** Se a leitura trocar o nome ("Marcos Vieira" num texto que diz
+  "Marco Vieira"), o fluxo pergunta. Se o RH citar outro nome no meio do pedido, o anterior deixa de valer e o
+  fluxo pergunta de quem é o pedido.
+- **Palavra com maiúscula ao lado do nome** pode ser uma parte dele que a leitura cortou, como em "Marcos Vieira
+  Neto". Ela gera pergunta, mesmo na linha de baixo ou entre um rótulo e o nome ("Admissão: Contratamos Carla
+  Mendes"), porque perguntar é melhor do que desligar a pessoa errada. Não contam as siglas curtas, como "RH",
+  nem rótulos, datas e despedidas comuns, como "Time:", "Último dia" e "Atenciosamente" (`_FORA_DO_NOME`). Num
+  texto todo em maiúsculas ou todo em minúsculas, só sufixos como "Neto" e "Júnior" são percebidos.
+- **Primeiro nome cortado** ("Marcos Vieira" num texto que diz "João Marcos Vieira") nem sempre é percebido. O
+  fluxo pergunta se o nome estiver no meio da frase ("sai o João Marcos Vieira") ou logo depois de um rótulo da
+  pessoa, como "Nome:" (`_ROTULOS_DA_PESSOA`). Ele não percebe o corte se o nome abrir a frase, se vier depois
+  de outro rótulo ou de outra pontuação, como vírgula ou parêntese, nem se o primeiro nome parecer uma sigla
+  ("ANA"). Nesses casos, vale o nome que o modelo leu.
 - **Nomes que o e-mail não aceita:** um primeiro nome igual a uma ligação ("Na Li") ou um último sobrenome
   igual a uma partícula ("Priya Das") sempre gera a pergunta do sobrenome. Essa pessoa não pode ser admitida
   por aqui.
@@ -240,10 +248,11 @@ canais da política, inclusive os sensíveis (`recursos_conhecidos`, em
 [`esteira/politica.py`](esteira/politica.py)). Na nuvem, cobre todas as atribuições do e-mail.
 
 **Por que não depende do modelo:** ele só lê o tipo e o nome. `_conferir_tipo` não deixa o pedido mudar de
-tipo sem perguntar, e `_identificar` confere se o nome é o nome completo que o RH escreveu. O e-mail usado
-na remoção é o do colaborador ativo encontrado no diretório (`_conferir_desligamento`). Se o nome não for
-encontrado, o fluxo pergunta em vez de remover, e toda remoção leva esse e-mail ou um id listado por ele. As
-três funções estão em [`esteira/leitura.py`](esteira/leitura.py).
+tipo sem perguntar, e `_identificar` confere o nome com o texto do RH: pergunta se perceber que a leitura o
+trocou ou cortou. Os cortes que ela não percebe estão em "Decisões que o enunciado deixou abertas", acima. O
+e-mail usado na remoção é o do colaborador ativo encontrado no diretório (`_conferir_desligamento`). Se o nome
+não for encontrado, o fluxo pergunta em vez de remover, e toda remoção leva esse e-mail ou um id listado por
+ele. As três funções estão em [`esteira/leitura.py`](esteira/leitura.py).
 
 ## Como rodar
 

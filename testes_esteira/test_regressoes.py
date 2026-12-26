@@ -164,6 +164,17 @@ def test_pedido_sem_tipo_guarda_os_dados_e_pergunta(amb, texto, tipo):
         "Admissão da Carla Mendes\nEntra em 10/03\nEngenheira de software plena no time de Risco",
         "Admissão: Carla Mendes\nA Carla será engenheira de software plena no time de Risco.",
         "A Engenheira de Software Plena Carla Mendes entra no time de Risco.",
+        # "é" e "à" não são as ligações "e" e "a", que podem unir dois sobrenomes.
+        (
+            "Admissão da Carla Mendes, engenheira de software plena no time de Risco. A gestora da"
+            " Carla Mendes é a Marta Reis."
+        ),
+        "Carla entra em Risco como engenheira de software plena. Apresentem Carla Mendes à Marta.",
+        "Assunto: Onboarding Carla Mendes\nEngenheira de software plena, time de Risco",
+        (
+            "Nome: Carla Mendes\nObservações: admissão em 10/03\nTime: Risco\nCargo: Engenheira de"
+            " software\nNível: Plena"
+        ),
     ],
 )
 def test_pedido_completo_em_outros_formatos_conclui(amb, texto):
@@ -177,6 +188,7 @@ def test_pedido_completo_em_outros_formatos_conclui(amb, texto):
     [
         "O novo júnior Caio Reis entra como analista de produto no time de Risco.",
         "Entra em Risco o Analista de Produto Júnior Caio Reis.",
+        "Admissão\nCargo: Analista de produto\nNível: Júnior\nCaio Reis\nTime: Risco",
     ],
 )
 def test_nivel_junior_antes_do_nome_conclui(amb, texto):
@@ -191,6 +203,10 @@ def test_nivel_junior_antes_do_nome_conclui(amb, texto):
         "Desligamento\nMarcos Vieira\nSaída: 30/04",
         "Desligamento do Marcos Vieira\nAtenciosamente, RH",
         "Favor DESLIGAR Marcos Vieira\nRH",
+        "O último dia do Marcos Vieira é Sexta.",
+        "Desligamento: O Marcos Vieira sai dia 30/04.",
+        "De: Paula\nMarcos Vieira sai da empresa hoje.",
+        "Desligamento\nNome: Marcos Vieira\nAviso prévio: indenizado",
     ],
 )
 def test_desligamento_em_outros_formatos_conclui(amb, texto):
@@ -210,6 +226,10 @@ def test_desligamento_em_outros_formatos_conclui(amb, texto):
         "Desligamento do Marcos Vieira-Santos.",
         "Desligamento do MARCOS VIEIRA SANTOS, último dia 30/04.",
         "Assunto: saída de Marcos Vieira.\nO último dia do Marcos Vieira Santos é 30/04.",
+        "Desligamento do Marcos Vieira\nSantos: 30/04",
+        "Desligamento\nNome: João Marcos Vieira\nÚltimo dia: 30/04",
+        "Desligamento: João Marcos Vieira, último dia 30/04.",
+        "Colaborador(a): João Marcos Vieira\nData do desligamento: 30/04",
     ],
 )
 def test_nome_cortado_nao_desliga(amb, texto):
@@ -219,6 +239,17 @@ def test_nome_cortado_nao_desliga(amb, texto):
     assert espera_dado(p)
     assert amb.estado(MARCOS) == antes
     assert amb.escritas() == []
+
+
+def test_gestora_citada_na_resposta_mantem_o_nome(amb):
+    p = amb.abrir(
+        "Admissão do Rodrigo Salles como analista de produto pleno.",
+        admissao("Rodrigo Salles", None, "analista de produto", "pleno"),
+    )
+    texto = "A gestora do Rodrigo é a Marta Reis, time de Dados"
+    p = amb.responder(p, {"texto": texto}, {"pessoas": ["Rodrigo"], "time": "Dados"}).json()
+    assert p["situacao"] == "concluido"
+    assert amb.perfil("rodrigo.salles@nimbus.dev", "dados", "analista-de-produto", "pleno") == 0
 
 
 # E-mail
