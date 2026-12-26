@@ -381,6 +381,15 @@ def _conferir_tipo(anterior: str | None, lido: str | None) -> str | None:
     return lido if lido != "outro" and anterior in (None, lido) else None
 
 
+# Numa resposta, indicam que a entrada ou a saída pode não estar certa: "Risco, se for aprovada".
+_RESSALVAS = {"mas", "se", "ainda", "talvez", "aguardando", "dependendo", "principio"}
+_SEM_RESSALVA = re.compile(r"\bmas sim\b|\bse chama\b", re.IGNORECASE)
+
+
+def _tem_ressalva(texto: str) -> bool:
+    return not _RESSALVAS.isdisjoint(palavras(_SEM_RESSALVA.sub("", texto)))
+
+
 async def conferir(
     leitura: Leitura, texto: str, anterior: Pedido, pergunta: str = ""
 ) -> Conferencia:
@@ -388,7 +397,10 @@ async def conferir(
 
     Trecho que não está no texto é tratado como não citado: é o que impede um valor inventado.
     """
-    pedido = anterior.model_copy(update={"tipo": _conferir_tipo(anterior.tipo, leitura.tipo)})
+    tipo = leitura.tipo
+    if tipo is None and pergunta and _tem_ressalva(texto):
+        tipo = "outro"  # o modelo não notou a ressalva: é melhor perguntar do que revogar
+    pedido = anterior.model_copy(update={"tipo": _conferir_tipo(anterior.tipo, tipo)})
     pedido.pessoa, falta_pessoa, termos = _identificar(leitura, texto, anterior.pessoa, pergunta)
     perguntas = [falta_pessoa] if falta_pessoa else []
 

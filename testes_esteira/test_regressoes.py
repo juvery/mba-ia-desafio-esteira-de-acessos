@@ -181,6 +181,71 @@ def test_admissao_cancelada_nao_cria_acesso(amb):
     assert amb.escritas() == []
 
 
+# O modelo devolve só o dado e deixa passar a ressalva: quem a percebe é o código.
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Marcos Vieira, mas a diretoria vai rever isso amanhã.",
+        "Marcos Vieira, se ele não aceitar a mudança de time.",
+        "Marcos Vieira, em princípio.",
+    ],
+)
+def test_duvida_na_resposta_nao_desliga(amb, texto):
+    antes = amb.estado(MARCOS)
+    p = amb.abrir("Precisamos desligar um colaborador.", desligamento())
+    p = amb.responder(p, {"texto": texto}, {"pessoas": ["Marcos Vieira"]}).json()
+    assert espera_dado(p)
+    assert (p["pedido"]["tipo"], p["pedido"]["pessoa"]) == (None, "Marcos Vieira")
+    assert amb.estado(MARCOS) == antes
+    assert amb.escritas() == []
+    # O nome ficou guardado: basta dizer o tipo.
+    p = amb.responder(p, {"texto": "Confirmado, é desligamento."}, desligamento()).json()
+    assert p["situacao"] == "concluido"
+    assert amb.verificar(MARCOS, "--desligado") == 0
+
+
+@pytest.mark.parametrize(
+    "texto", ["Risco, dependendo do orçamento.", "Risco, mas ainda aguardando o aceite dela."]
+)
+def test_duvida_na_resposta_nao_admite(amb, texto):
+    p = amb.abrir(
+        "Admissão da Carla Mendes, engenheira de software plena.",
+        admissao("Carla Mendes", None, "engenheira de software", "plena"),
+    )
+    p = amb.responder(p, {"texto": texto}, {"time": "Risco"}).json()
+    assert espera_dado(p)
+    assert (p["pedido"]["tipo"], p["pedido"]["time"]) == (None, "risco")
+    assert amb.escritas() == []
+    p = amb.responder(p, {"texto": "Aprovada, é admissão."}, {"tipo": "admissao"}).json()
+    assert p["situacao"] == "concluido"
+    assert amb.perfil("carla.mendes@nimbus.dev", "risco", "engenheiro-de-software", "pleno") == 0
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Marcos Vieira, último dia 30/04.",
+        "Não é o Marcos Souza, mas sim o Marcos Vieira.",
+        "Ele se chama Marcos Vieira.",
+    ],
+)
+def test_resposta_sem_duvida_desliga(amb, texto):
+    p = amb.abrir("Precisamos desligar um colaborador.", desligamento())
+    p = amb.responder(p, {"texto": texto}, {"pessoas": ["Marcos Vieira"]}).json()
+    assert p["situacao"] == "concluido"
+
+
+def test_ressalva_no_pedido_completo_conclui(amb):
+    texto = (
+        "Admissão da Carla Mendes, engenheira de software plena no time de Risco, mas ela ainda não"
+        " tem notebook."
+    )
+    leitura = admissao("Carla Mendes", "Risco", "engenheira de software", "plena")
+    assert amb.abrir(texto, leitura)["situacao"] == "concluido"
+
+
 @pytest.mark.parametrize(
     ("texto", "tipo"),
     [

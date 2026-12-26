@@ -41,8 +41,8 @@ cargo e nível. Ele devolve o esquema `Leitura`, que não tem campo para acesso 
 - **Lê uma mensagem por vez** (`include_contents="none"`). Depois de uma pergunta, recebe só a pergunta
   e a resposta. O que já estava certo fica guardado no estado e não é lido de novo.
 - **O tipo também pode vir como `"outro"`**, quando a entrada ou a saída ainda é incerta, foi cancelada ou foi
-  engano, ou quando o assunto é outro, como férias. Esse valor não chega ao pedido: `_conferir_tipo` o
-  transforma em pergunta.
+  engano, ou quando o assunto é outro, como férias. A conferência em código também chega a esse valor, quando
+  acha uma ressalva que o modelo não notou. Ele não vai para o pedido: `_conferir_tipo` o transforma em pergunta.
 - **Resposta vazia vira erro** (`_recusar_vazia`), e o nó é repetido.
 
 ### Os nós de código
@@ -106,10 +106,16 @@ repetição e de registro existem uma vez só.
   é uma admissão" ou "são férias", o tipo anterior deixa de valer e o fluxo pergunta qual é. O tipo novo não é
   adotado direto, porque uma leitura errada desligaria alguém. Os outros dados ficam guardados. A API não
   tem cancelamento: um pedido negado fica à espera, sem criar nem remover nada.
-- **Quem percebe a correção ou a incerteza é o modelo**, e a leitura dele pode variar. Se ele não a notar, o
-  pedido segue: nas medições, a resposta "Risco, sem data ainda porque ela não respondeu à proposta" foi lida
-  duas vezes, em três, só como o time. O contrário também acontece: um pedido certo, mas com a data em aberto
-  ("Data de início a confirmar"), pode ser lido como incerto. Aí o fluxo pergunta o tipo, e basta responder.
+- **Quem percebe a correção ou a incerteza primeiro é o modelo**, e a leitura dele pode variar. Nas respostas do
+  RH, o código confere: se o modelo não disser o tipo e o texto tiver uma palavra de ressalva, como "mas", "se" ou
+  "ainda" (`_RESSALVAS`), o fluxo pergunta se é admissão ou desligamento. Em 105 leituras de respostas em dúvida,
+  a dúvida passava em 43 sem essa regra e passa em 5 com ela.
+- **Limites da ressalva.** A lista não cobre tudo: "Risco, falta o aval do financeiro" foi lida cinco vezes, em
+  cinco, só como o time. Quando a dúvida escapa, o pedido segue: cria os acessos, na admissão, ou os revoga, no
+  desligamento. Em pedidos novos a regra não vale, e só o modelo percebe a dúvida. Em troca, uma resposta certa
+  com essas palavras, como "Risco, mas ela vai trabalhar de casa", gera uma pergunta a mais.
+- **Pedido certo com a data em aberto** ("Data de início a confirmar") pode ser lido como incerto. Aí o fluxo
+  pergunta o tipo, e basta responder.
 - **Nome de pessoa tem de bater por completo.** Se a leitura trocar o nome ("Marcos Vieira" num texto que diz
   "Marco Vieira"), o fluxo pergunta. Se o RH citar outro nome no meio do pedido, o anterior deixa de valer e o
   fluxo pergunta de quem é o pedido.
@@ -261,7 +267,7 @@ canais da política, inclusive os sensíveis (`recursos_conhecidos`, em
 [`esteira/politica.py`](esteira/politica.py)). Na nuvem, cobre todas as atribuições do e-mail.
 
 **Por que não depende do modelo:** ele só lê o tipo e o nome. `_conferir_tipo` não deixa o pedido mudar de
-tipo sem perguntar, e `_identificar` confere o nome com o texto do RH: pergunta se perceber que a leitura o
+tipo sem perguntar, `_tem_ressalva` procura no texto a dúvida que o modelo não notou, e `_identificar` confere o nome com o texto do RH: pergunta se perceber que a leitura o
 trocou, o cortou ou deixou de trazer uma correção. O que ela não percebe está em "Decisões que o enunciado deixou
 abertas", acima. O e-mail usado na remoção é o do colaborador ativo encontrado no diretório (`_conferir_desligamento`). Se o nome
 não for encontrado, o fluxo pergunta em vez de remover, e toda remoção leva esse e-mail ou um id listado por
