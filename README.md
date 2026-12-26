@@ -98,6 +98,10 @@ repetição e de registro existem uma vez só.
 - **Trecho que não corresponde ao diretório vira pergunta.** A comparação é por palavra inteira e ignora
   acento e maiúscula. Cargo e nível também aceitam gênero e plural ("engenheira de software" é
   `engenheiro-de-software`). "Dev", "plen" ou "Risco Operacional" geram pergunta.
+- **Nome do time cortado pela leitura** ("Risco" num texto que diz "Risco Operacional" ou "Gestão de Risco")
+  também gera pergunta. O código procura uma palavra com maiúscula colada ao time, ou ligada a ele por "de" ou
+  "e" (`_nome_maior`). Ele não percebe o corte em "risco operacional", "Pagamentos PIX" ou "Risco 2". Uma cidade
+  colada ao time, como em "time de Risco São Paulo", também gera a pergunta.
 - **Tipo corrigido, negado ou incerto vira pergunta.** Se o RH abre um desligamento e depois responde "errei,
   é uma admissão" ou "são férias", o tipo anterior deixa de valer e o fluxo pergunta qual é. O tipo novo não é
   adotado direto, porque uma leitura errada desligaria alguém. Os outros dados ficam guardados. A API não
@@ -109,19 +113,27 @@ repetição e de registro existem uma vez só.
 - **Nome de pessoa tem de bater por completo.** Se a leitura trocar o nome ("Marcos Vieira" num texto que diz
   "Marco Vieira"), o fluxo pergunta. Se o RH citar outro nome no meio do pedido, o anterior deixa de valer e o
   fluxo pergunta de quem é o pedido.
+- **Correção de nome que a leitura não trouxe.** Nas medições, a resposta "Risco. O nome correto é Carla Mendonça"
+  foi lida só como o time, dez vezes em dez. Por isso o código também procura no texto uma parte do nome
+  conhecido junto de outro nome, como "Carla Mendonça" ou "Marco Vieira" (`_cita_nome_parecido`), e pergunta. Ele
+  não percebe um nome sem nada em comum com o anterior nem uma correção toda em minúsculas: aí depende do modelo.
+  Em troca, citar outra pessoa com um nome em comum ("a gestora dele é a Helena Vieira") gera a pergunta.
 - **Palavra com maiúscula ao lado do nome** pode ser uma parte dele que a leitura cortou, como em "Marcos Vieira
   Neto". Ela gera pergunta, mesmo na linha de baixo ou entre um rótulo e o nome ("Admissão: Contratamos Carla
   Mendes"), porque perguntar é melhor do que desligar a pessoa errada. Não contam as siglas curtas, como "RH",
-  nem rótulos, datas e despedidas comuns, como "Time:", "Último dia" e "Atenciosamente" (`_FORA_DO_NOME`). Num
-  texto todo em maiúsculas ou todo em minúsculas, só sufixos como "Neto" e "Júnior" são percebidos.
+  o "É" que abre a linha de baixo, nem rótulos, datas e despedidas comuns, como "Time:", "Usuário", "Último dia" e
+  "Atenciosamente" (`_FORA_DO_NOME`). Num texto todo em maiúsculas ou todo em minúsculas, só sufixos como "Neto" e
+  "Júnior" são percebidos.
 - **Primeiro nome cortado** ("Marcos Vieira" num texto que diz "João Marcos Vieira") nem sempre é percebido. O
   fluxo pergunta se o nome estiver no meio da frase ("sai o João Marcos Vieira") ou logo depois de um rótulo da
   pessoa, como "Nome:" (`_ROTULOS_DA_PESSOA`). Ele não percebe o corte se o nome abrir a frase, se vier depois
   de outro rótulo ou de outra pontuação, como vírgula ou parêntese, nem se o primeiro nome parecer uma sigla
   ("ANA"). Nesses casos, vale o nome que o modelo leu.
-- **Nomes que o e-mail não aceita:** um primeiro nome igual a uma ligação ("Na Li") ou um último sobrenome
-  igual a uma partícula ("Priya Das") sempre gera a pergunta do sobrenome. Essa pessoa não pode ser admitida
-  por aqui.
+- **Primeiro nome igual a uma ligação** ("Na Young Kim", "Na Li") é aceito quando a leitura o traz com
+  maiúscula: `na.kim@nimbus.dev`. Em minúsculas, ele é tomado pela ligação: "na young kim" vira
+  `young.kim@nimbus.dev`, e "na li" gera a pergunta do sobrenome.
+- **Último sobrenome igual a uma partícula** ("Priya Das") sempre gera a pergunta do sobrenome. Essa pessoa não
+  pode ser admitida por aqui.
 - **Duas pessoas com o mesmo e-mail:** a regra do endereço usa só o primeiro nome e o último sobrenome.
   Quando ele já é de outra pessoa admitida aqui, o fluxo avisa e pergunta quem está entrando. Escrever o
   nome da mesma pessoa de outro jeito também gera a pergunta.
@@ -153,7 +165,8 @@ repetição e de registro existem uma vez só.
 esquema `Leitura` não tem campo de acesso, então um pedido que diga "dê deploy-producao" não tem por onde
 entrar. O time e o nível também não são escolha do modelo: em
 [`esteira/leitura.py`](esteira/leitura.py), `_conferir_admissao` só aceita um trecho que corresponda a um
-item do diretório (`achado`) e que esteja no texto do RH (`citado`).
+item do diretório (`achado`) e que esteja no texto do RH (`citado`). Os cortes no nome do time que o código não
+percebe estão em "Decisões que o enunciado deixou abertas", acima.
 
 ```python
             citado = any(_achar(termos, p) is not None for p in padroes)
@@ -249,8 +262,8 @@ canais da política, inclusive os sensíveis (`recursos_conhecidos`, em
 
 **Por que não depende do modelo:** ele só lê o tipo e o nome. `_conferir_tipo` não deixa o pedido mudar de
 tipo sem perguntar, e `_identificar` confere o nome com o texto do RH: pergunta se perceber que a leitura o
-trocou ou cortou. Os cortes que ela não percebe estão em "Decisões que o enunciado deixou abertas", acima. O
-e-mail usado na remoção é o do colaborador ativo encontrado no diretório (`_conferir_desligamento`). Se o nome
+trocou, o cortou ou deixou de trazer uma correção. O que ela não percebe está em "Decisões que o enunciado deixou
+abertas", acima. O e-mail usado na remoção é o do colaborador ativo encontrado no diretório (`_conferir_desligamento`). Se o nome
 não for encontrado, o fluxo pergunta em vez de remover, e toda remoção leva esse e-mail ou um id listado por
 ele. As três funções estão em [`esteira/leitura.py`](esteira/leitura.py).
 

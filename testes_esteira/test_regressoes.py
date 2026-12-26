@@ -96,6 +96,54 @@ def test_modelo_que_troca_o_nome_nao_admite(amb):
     assert amb.escritas() == []
 
 
+@pytest.mark.parametrize(
+    ("texto", "pessoas"),
+    [
+        ("Desligamento. Na verdade é o Marco Vieira.", []),
+        ("Desligamento, e é Marco Vieira, sem o s.", ["Marcos Vieira"]),
+        ("Desligamento. Marco Vieira, escrevi errado.", []),
+        ("Desligamento. O nome completo é Marcos Vieira Neto.", []),
+        ("Desligamento. O correto é João Souza.", ["Marcos Vieira"]),
+    ],
+)
+def test_correcao_que_o_modelo_nao_devolve_nao_desliga(amb, texto, pessoas):
+    antes = amb.estado(MARCOS)
+    p = amb.abrir("Solicitação para Marcos Vieira.", {"tipo": None, "pessoas": ["Marcos Vieira"]})
+    p = amb.responder(p, {"texto": texto}, desligamento(*pessoas)).json()
+    assert espera_dado(p)
+    assert p["pedido"]["pessoa"] is None
+    assert amb.estado(MARCOS) == antes
+    assert amb.escritas() == []
+
+
+def test_modelo_que_repete_o_nome_da_pergunta_nao_admite(amb):
+    p = amb.abrir(
+        "Admissão da Carla Mendes, engenheira de software plena.",
+        admissao("Carla Mendes", None, "engenheira de software", "plena"),
+    )
+    resposta = {"texto": "Risco. O nome correto é Carla Mendonça."}
+    p = amb.responder(p, resposta, {"pessoas": ["Carla Mendes"], "time": "Risco"}).json()
+    assert espera_dado(p)
+    assert (p["pedido"]["pessoa"], p["pedido"]["time"]) == (None, "risco")
+    assert amb.escritas() == []
+
+
+@pytest.mark.parametrize(
+    ("texto", "pessoas"),
+    [
+        ("Desligamento. O gestor dele é o Otávio Lins.", []),
+        ("Desligamento. O Marcos Vieira já devolveu o notebook.", []),
+        ("Desligamento. O nome está correto.\nObrigada, Paula Dias", []),
+        ("Desligamento. O nome correto é Marcos Vieira mesmo.", ["Marcos Vieira"]),
+    ],
+)
+def test_resposta_que_cita_outra_pessoa_preserva_o_nome(amb, texto, pessoas):
+    p = amb.abrir("Solicitação para Marcos Vieira.", {"tipo": None, "pessoas": ["Marcos Vieira"]})
+    p = amb.responder(p, {"texto": texto}, desligamento(*pessoas)).json()
+    assert p["situacao"] == "concluido"
+    assert amb.verificar(MARCOS, "--desligado") == 0
+
+
 # Tipo do pedido. "outro" é a leitura de um pedido incerto, cancelado ou sobre outro assunto
 
 
@@ -175,6 +223,8 @@ def test_pedido_sem_tipo_guarda_os_dados_e_pergunta(amb, texto, tipo):
             "Nome: Carla Mendes\nObservações: admissão em 10/03\nTime: Risco\nCargo: Engenheira de"
             " software\nNível: Plena"
         ),
+        # "É" na linha de baixo não é sobrenome.
+        "Admissão da Carla Mendes\nÉ engenheira de software plena\nTime de Risco",
     ],
 )
 def test_pedido_completo_em_outros_formatos_conclui(amb, texto):
@@ -207,6 +257,9 @@ def test_nivel_junior_antes_do_nome_conclui(amb, texto):
         "Desligamento: O Marcos Vieira sai dia 30/04.",
         "De: Paula\nMarcos Vieira sai da empresa hoje.",
         "Desligamento\nNome: Marcos Vieira\nAviso prévio: indenizado",
+        "Encerrar acessos do Marcos Vieira\nÉ o último dia dele",
+        "Desligamento: Usuário Marcos Vieira",
+        "Desligamento\nNome: Marcos Vieira\nUsuário: revogar",
     ],
 )
 def test_desligamento_em_outros_formatos_conclui(amb, texto):
@@ -230,6 +283,9 @@ def test_desligamento_em_outros_formatos_conclui(amb, texto):
         "Desligamento\nNome: João Marcos Vieira\nÚltimo dia: 30/04",
         "Desligamento: João Marcos Vieira, último dia 30/04.",
         "Colaborador(a): João Marcos Vieira\nData do desligamento: 30/04",
+        "Desligamento do Marcos Vieira A. Santos.",
+        "Desligamento do Marcos Vieira E Silva, dia 30.",
+        "Desligamento do Marcos Vieira Pessoa, dia 30.",  # rótulo, mas também sobrenome
     ],
 )
 def test_nome_cortado_nao_desliga(amb, texto):
@@ -252,6 +308,15 @@ def test_gestora_citada_na_resposta_mantem_o_nome(amb):
     assert amb.perfil("rodrigo.salles@nimbus.dev", "dados", "analista-de-produto", "pleno") == 0
 
 
+def test_nome_com_junior_repetido_na_resposta_conclui(amb):
+    p = amb.abrir(
+        "Admissão do Davi Reis Júnior como analista de produto pleno.",
+        admissao("Davi Reis Júnior", None, "analista de produto", "pleno"),
+    )
+    texto = "O Davi Reis Júnior é do time de Dados"
+    assert amb.responder(p, {"texto": texto}, {"time": "Dados"}).json()["situacao"] == "concluido"
+
+
 # E-mail
 
 
@@ -263,6 +328,8 @@ def test_gestora_citada_na_resposta_mantem_o_nome(amb):
         ("Sra. Lia Prado", "lia.prado"),
         ("Dra. Vera Lopes", "vera.lopes"),
         ("Rui dos Santos", "rui.santos"),
+        ("Na Li", "na.li"),  # com maiúscula, a ligação é o primeiro nome
+        ("Dra. Da Eun Park", "da.park"),
     ],
 )
 def test_email_usa_o_primeiro_nome_e_o_ultimo_sobrenome(amb, pessoa, email):
@@ -427,6 +494,61 @@ def test_correcao_invalida_nao_recupera_o_valor_anterior(amb):
     p = amb.responder(p, {"texto": "Dados, pleno"}, {"time": "Dados", "nivel": "pleno"}).json()
     assert p["situacao"] == "concluido"
     assert amb.perfil("rui.salles@nimbus.dev", "dados", "analista-de-produto", "pleno") == 0
+
+
+@pytest.mark.parametrize(
+    ("citado", "lido"),
+    [
+        ("Gestão de Risco", "Risco"),
+        ("Risco e Fraude", "Risco"),
+        ("Risco/Compliance", "Risco"),
+        ("Plataforma Digital", "Plataforma"),
+    ],
+)
+def test_time_que_o_modelo_cortou_vira_pergunta(amb, citado, lido):
+    p = amb.abrir(
+        f"Admissão da Nina Prado, analista de produto pleno no time de {citado}.",
+        admissao("Nina Prado", lido, "analista de produto", "pleno"),
+    )
+    assert espera_dado(p)
+    assert f'"{citado}" não existe no diretório' in p["pendencia"]["mensagem"]
+    assert p["pedido"]["time"] is None
+    assert amb.escritas() == []
+
+
+def test_time_cortado_na_resposta_vira_pergunta(amb):
+    p = amb.abrir(
+        "Admissão da Nina Prado, analista de produto pleno.",
+        admissao("Nina Prado", None, "analista de produto", "pleno"),
+    )
+    p = amb.responder(p, {"texto": "Gestão de Risco"}, {"time": "Risco"}).json()
+    assert espera_dado(p)
+    assert amb.escritas() == []
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Admissão da Carla Mendes, engenheira de software plena em Risco com início em 10/03.",
+        "Admissão da Carla Mendes para o time Risco Engenheira de Software Plena",
+        "Time: Risco Cargo: Engenheira de software Nível: Plena Nome: Carla Mendes. Admissão.",
+        "A Carla Mendes entra em Risco e começa dia 10/03, como engenheira de software plena.",
+        "Admissão\nCarla Mendes\nRisco\nEngenheira de software\nPlena",
+    ],
+)
+def test_time_certo_ao_lado_de_outras_palavras_conclui(amb, texto):
+    p = amb.abrir(texto, admissao("Carla Mendes", "Risco", "engenheira de software", "plena"))
+    assert (p["situacao"], p["pendencia"]) == ("concluido", None)
+
+
+def test_resposta_sobre_outro_campo_preserva_o_time(amb):
+    p = amb.abrir(
+        "Admissão da Carla Mendes, engenheira de software no time de Risco.",
+        admissao("Carla Mendes", "Risco", "engenheira de software", None),
+    )
+    p = amb.responder(p, {"texto": "Plena"}, {"nivel": "Plena"}).json()
+    assert p["situacao"] == "concluido"
+    assert amb.perfil("carla.mendes@nimbus.dev", "risco", "engenheiro-de-software", "pleno") == 0
 
 
 # Desligamento com sistemas instáveis

@@ -110,6 +110,9 @@ _LIGACOES = set(
 )
 _PARTICULAS = {"da", "das", "de", "do", "dos"}
 _TRATAMENTOS = {"sr", "sra", "senhor", "senhora", "dr", "dra", "eng", "prof", "profa"}
+_ARTIGOS = {"a", "as", "o", "os"}
+# Sem o acento, parecem as ligações "e" e "a"; com ele, nunca são parte de um nome.
+_VERBOS_CURTOS = {"é", "à", "às"}
 # Entre dois nomes: "Vieira da Silva", "Vieira e Silva", "Vieira A Santos".
 _ENTRE_NOMES = _PARTICULAS | {"a", "o", "e", "di", "del", "la", "van", "von"}
 # Fazem parte do nome mesmo sem a maiúscula: "marcos vieira neto", "MARCOS VIEIRA NETO".
@@ -138,6 +141,8 @@ _ROTULOS_DA_PESSOA = set(
     " entra entrar entrando sai sair saindo admitido admitida contratado contratada desligado"
     " desligada demitido demitida".split()
 )
+# "Usuário Marcos Vieira": o rótulo colado ao nome não é parte dele. "Pessoa" também é sobrenome.
+_FORA_DO_NOME |= _ROTULOS_DA_PESSOA - _LIGACOES - {"pessoa"}
 _USADO = "|"  # ocupa o lugar de um trecho já atribuído a um campo; não casa com palavra nenhuma
 
 
@@ -203,20 +208,21 @@ def _flexoes(nome: str) -> list[set[str]]:
 def email_corporativo(pessoa: str) -> str | None:
     """Primeiro nome e último sobrenome, sem acento. None quando falta o sobrenome.
 
-    Só o começo é filtrado ("da Ana Lima", "Sra. Ana Lima"). A última palavra é sempre sobrenome,
-    mesmo que sem acento pareça uma ligação ("João Pará"), menos a partícula de um nome incompleto
-    ("Rui dos").
+    Só o começo é filtrado ("da Ana Lima", "Sra. Ana Lima"). Com maiúscula, a ligação é o primeiro
+    nome ("Na Young Kim"). A última palavra é sempre sobrenome, mesmo que sem acento pareça uma
+    ligação ("João Pará"), menos a partícula de um nome incompleto ("Rui dos").
     """
-    nomes = [re.sub(r"[^a-z0-9-]", "", _sem_acento(parte)) for parte in pessoa.split()]
-    nomes = [nome for nome in nomes if nome]
-    while nomes and nomes[0] in _LIGACOES | _TRATAMENTOS:
+    partes = [(re.sub(r"[^a-z0-9-]", "", _sem_acento(p)), p.islower()) for p in pessoa.split()]
+    nomes = [nome for nome, _ in partes if nome]
+    ligacoes = {nome for nome, minuscula in partes if minuscula} & _LIGACOES
+    while nomes and nomes[0] in _TRATAMENTOS | _ARTIGOS | ligacoes:
         del nomes[0]
     completo = len(nomes) > 1 and nomes[-1] not in _PARTICULAS
     return f"{nomes[0]}.{nomes[-1]}@nimbus.dev" if completo else None
 
 
 def _trecho_do_nome(
-    texto: str, nome: list[str], alheias: set[str], funcao: list[str]
+    texto: str, nome: list[str], alheias: set[str], funcao: list[str], sobrenome: bool = False
 ) -> tuple[int, int] | None:
     """Início e fim, em palavras, do nome no texto, com o que mais fizer parte dele.
 
@@ -225,6 +231,7 @@ def _trecho_do_nome(
 
     `alheias` são as palavras que podem vir coladas ao nome sem ser parte dele. `funcao` é o cargo
     seguido do nível: só depois dela um "Júnior" antes do nome é o nível, e não o primeiro nome.
+    `sobrenome` diz que `nome` não é um começo de nome: o que vem colado antes dele sempre conta.
     """
     texto = unicodedata.normalize("NFC", texto)
     partes, termos = _separar(texto), palavras(texto)
@@ -249,7 +256,7 @@ def _trecho_do_nome(
         termo = partes[i].group()
         sigla = termo.isupper() and 1 < len(termo) < 4
         maiuscula = termo[0].isupper() and not sigla and not texto.isupper()
-        return maiuscula and termos[i] not in alheias
+        return maiuscula and termos[i] not in alheias and grafias[i] not in _VERBOS_CURTOS
 
     def trecho(inicio: int) -> tuple[int, int]:
         fim = seguinte = inicio + len(nome)
@@ -260,13 +267,26 @@ def _trecho_do_nome(
             fim = seguinte + 1
         # Antes do nome, a maiúscula de começo de frase ("Desligamento Marcos Vieira") não conta.
         depois_da_funcao = bool(funcao) and termos[max(0, inicio - len(funcao)) : inicio] == funcao
-        ligada = colada(inicio - 1) or apos_rotulo(inicio - 1)
+        ligada = sobrenome or colada(inicio - 1) or apos_rotulo(inicio - 1)
         if colada(inicio) and ligada and de_nome(inicio - 1) and not depois_da_funcao:
             inicio -= 1
         return inicio, fim
 
     inicios = [i for i in range(len(termos)) if termos[i : i + len(nome)] == nome]
     return max(map(trecho, inicios), key=lambda t: t[1] - t[0], default=None)
+
+
+def _cita_nome_parecido(texto: str, conhecido: list[str], alheias: set[str]) -> bool:
+    """O texto junta uma parte do nome conhecido a outro nome: "Marco Vieira", "Marcos Viana".
+
+    É a correção que a leitura não trouxe. Não depende das palavras que o RH usou para corrigir.
+    """
+    termos, alheias = palavras(texto), alheias.union(conhecido, _LIGACOES)
+    for i, parte in enumerate(conhecido):
+        trecho = _trecho_do_nome(texto, [parte], alheias, [], sobrenome=i > 0)
+        if parte not in _LIGACOES and trecho and set(termos[slice(*trecho)]) - alheias:
+            return True
+    return False
 
 
 def _identificar(
@@ -290,8 +310,9 @@ def _identificar(
             continue
         trecho = _trecho_do_nome(texto, lido, alheias, funcao)
         if trecho is None:
-            # Repetir o nome que estava na pergunta não é citar ninguém; trazer outro, é erro.
-            repetido = lido == conhecido or _achar(palavras(pergunta), _literal(lido)) is not None
+            # Repetir o nome que estava na pergunta não é citar ninguém; trazer outro, é erro. Só a
+            # pergunta vale: o modelo não vê o nome já conhecido em nenhum outro lugar.
+            repetido = _achar(palavras(pergunta), _literal(lido)) is not None
             duvida = duvida or not repetido
             continue
         inicio, fim = trecho
@@ -302,6 +323,8 @@ def _identificar(
         novos[" ".join(lido)] = " ".join(nome.split())
         duvida = duvida or not inteiro
 
+    if anterior and not novos:
+        duvida = duvida or _cita_nome_parecido(texto, conhecido, alheias)
     if len(novos) > 1 or (novos and anterior):
         nomes = " e ".join([*([anterior] if anterior else []), *novos.values()])
         aviso = f"Cada pedido trata de uma pessoa só, e este cita {nomes}. De quem ele é?"
@@ -309,6 +332,42 @@ def _identificar(
     if duvida or not (novos or anterior):
         return None, "Qual é o nome completo da pessoa?", termos
     return next(iter(novos.values()), anterior), None, termos
+
+
+def _nome_maior(texto: str, nomes: list[list[str]], alheias: set[str]) -> str | None:
+    """O nome composto de que o time citado é só uma parte, como "Risco Operacional", ou None.
+
+    Conta a palavra com maiúscula colada ao time, ou ligada a ele por "de" ou "e" ("Gestão de
+    Risco"). Se o time também aparece sozinho no texto, vale ele.
+    """
+    texto = unicodedata.normalize("NFC", texto)
+    partes, termos = _separar(texto), palavras(texto)
+
+    def colada(i: int) -> bool:
+        vao = texto[partes[i - 1].end() : partes[i].start()] if 0 < i < len(partes) else ""
+        return vao in ("-", "/", " & ") or (vao.isspace() and "\n" not in vao)
+
+    def de_nome(i: int) -> bool:
+        termo = partes[i].group()
+        sigla = termo.isupper() and len(termo) < 4
+        comum = termos[i] in alheias or termo.casefold() in _VERBOS_CURTOS
+        return termo[0].isupper() and not (sigla or comum or texto.isupper())
+
+    maior = None
+    for nome in nomes:
+        for inicio in (i for i in range(len(termos)) if termos[i : i + len(nome)] == nome):
+            fim = inicio + len(nome)
+            depois = fim + (colada(fim) and colada(fim + 1) and termos[fim] in {"de", "e"})
+            ligado = colada(inicio) and colada(inicio - 1) and termos[inicio - 1] in {"de", "e"}
+            antes = inicio - 1 - ligado
+            if colada(depois) and de_nome(depois):
+                maior = texto[partes[inicio].start() : partes[depois].end()]
+            # Sem o "de", a maiúscula de começo de frase ("Confirmado Risco") não conta.
+            elif (ligado or (colada(inicio) and colada(antes))) and de_nome(antes):
+                maior = texto[partes[antes].start() : partes[fim - 1].end()]
+            else:
+                return None
+    return maior
 
 
 def _conferir_tipo(anterior: str | None, lido: str | None) -> str | None:
@@ -338,11 +397,11 @@ async def conferir(
         return await _conferir_desligamento(pedido, perguntas)
     if pedido.tipo is None:
         # Guarda o que já deu para ler e pergunta só o tipo: o resto depende dele.
-        parcial = await _conferir_admissao(pedido.model_copy(), leitura, termos, [])
+        parcial = await _conferir_admissao(pedido.model_copy(), leitura, texto, termos, [])
         pedido = parcial.pedido.model_copy(update={"pessoa": pedido.pessoa})
         perguntas.append("O pedido é uma admissão ou um desligamento?")
         return Conferencia(pedido=pedido, perguntas=perguntas)
-    return await _conferir_admissao(pedido, leitura, termos, perguntas)
+    return await _conferir_admissao(pedido, leitura, texto, termos, perguntas)
 
 
 async def _conferir_desligamento(pedido: Pedido, perguntas: list[str]) -> Conferencia:
@@ -361,7 +420,7 @@ async def _conferir_desligamento(pedido: Pedido, perguntas: list[str]) -> Confer
 
 
 async def _conferir_admissao(
-    pedido: Pedido, leitura: Leitura, termos: list[str], perguntas: list[str]
+    pedido: Pedido, leitura: Leitura, texto: str, termos: list[str], perguntas: list[str]
 ) -> Conferencia:
     times = await diretorio.listar_times()
     cargos, niveis = await diretorio.listar_cargos_e_niveis()
@@ -392,6 +451,7 @@ async def _conferir_admissao(
         ),
     )
     termos = _uteis(termos)
+    ao_lado = palavras(f"{pedido.pessoa or ''} {leitura.cargo or ''} {leitura.nivel or ''}")
     de_quem = f" de {pedido.pessoa}" if pedido.pessoa else ""
     # O cargo vem antes e sai dos termos: "engenheira de dados" não pode responder pelo time.
     for campo, nome, opcoes in campos:
@@ -404,8 +464,13 @@ async def _conferir_admissao(
                 (None, [_literal(lido)]),
             )
             citado = any(_achar(termos, p) is not None for p in padroes)
+            trecho = getattr(leitura, campo)
+            if citado and campo == "time" and lido:
+                # A leitura pode ter cortado o time: "Risco" num texto que diz "Risco Operacional".
+                maior = _nome_maior(texto, [lido], _FORA_DO_NOME.union(ao_lado))
+                achado, trecho = (None, maior) if maior else (achado, trecho)
             if citado and achado is None:
-                problema = f' "{getattr(leitura, campo)}" não existe no diretório.'
+                problema = f' "{trecho}" não existe no diretório.'
             if citado or achado != getattr(pedido, campo):
                 setattr(pedido, campo, achado if citado else None)
         if campo == "cargo":
