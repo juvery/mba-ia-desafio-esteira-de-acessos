@@ -40,6 +40,9 @@ cargo e nível. Ele devolve o esquema `Leitura`, que não tem campo para acesso 
   conferência no diretório fica no nó seguinte, em código.
 - **Lê uma mensagem por vez** (`include_contents="none"`). Depois de uma pergunta, recebe só a pergunta
   e a resposta. O que já estava certo fica guardado no estado e não é lido de novo.
+- **O tipo também pode vir como `"outro"`**, quando a entrada ou a saída ainda é incerta, foi cancelada ou foi
+  engano, ou quando o assunto é outro, como férias. Esse valor não chega ao pedido: `_conferir_tipo` o
+  transforma em pergunta.
 - **Resposta vazia vira erro** (`_recusar_vazia`), e o nó é repetido.
 
 ### Os nós de código
@@ -55,7 +58,7 @@ cargo e nível. Ele devolve o esquema `Leitura`, que não tem campo para acesso 
 | `avaliar` | Decide entre pedir aprovação, concluir ou falhar | Ponto único de decisão depois da junção |
 | `pedir_aprovacao` | Pausa com `RequestInput` do tipo `aprovacao`, com gestor e acessos | A espera vem depois da criação dos não sensíveis |
 | `registrar_decisao` | Registra a decisão e, se aprovada, volta a `planejar` | Os sensíveis passam pelos mesmos quatro nós, com as mesmas garantias |
-| `concluir` | Grava a situação final | |
+| `concluir` | Grava a situação final | Ponto único de saída, para conclusão, recusa do gestor ou falha |
 
 Admissão e desligamento usam os mesmos quatro nós, com a ação `criar` ou `revogar`. Assim, as regras de
 repetição e de registro existem uma vez só.
@@ -95,9 +98,22 @@ repetição e de registro existem uma vez só.
 - **Trecho que não corresponde ao diretório vira pergunta.** A comparação é por palavra inteira e ignora
   acento e maiúscula. Cargo e nível também aceitam gênero e plural ("engenheira de software" é
   `engenheiro-de-software`). "Dev", "plen" ou "Risco Operacional" geram pergunta.
+- **Tipo corrigido, negado ou incerto vira pergunta.** Se o RH abre um desligamento e depois responde "errei,
+  é uma admissão" ou "são férias", o tipo anterior deixa de valer e o fluxo pergunta qual é. O tipo novo não é
+  adotado direto, porque uma leitura errada desligaria alguém. Os outros dados ficam guardados. A API não
+  tem cancelamento: um pedido negado fica à espera, sem criar nem remover nada. Quem percebe a correção é o
+  modelo: se ele não a notar, o tipo anterior continua valendo.
 - **Nome de pessoa tem de bater por completo.** Se a leitura trocar ou cortar o nome ("Marcos Vieira" num
   texto que diz "Marco Vieira" ou "Marcos Vieira Neto"), o fluxo pergunta. Se o RH citar outro nome no
   meio do pedido, o anterior deixa de valer e o fluxo pergunta de quem é o pedido.
+- **Palavra com maiúscula ao lado do nome** pode ser um sobrenome que a leitura cortou. Ela gera pergunta,
+  mesmo na linha de baixo, porque perguntar é melhor do que desligar a pessoa errada. Não contam as siglas
+  curtas, como "RH", nem rótulos, datas e despedidas comuns, como "Time:", "Último dia" e "Atenciosamente"
+  (`_FORA_DO_NOME`). Num texto todo em maiúsculas ou todo em minúsculas, só sufixos como "Neto" e "Júnior"
+  são percebidos.
+- **Nomes que o e-mail não aceita:** um primeiro nome igual a uma ligação ("Na Li") ou um último sobrenome
+  igual a uma partícula ("Priya Das") sempre gera a pergunta do sobrenome. Essa pessoa não pode ser admitida
+  por aqui.
 - **Duas pessoas com o mesmo e-mail:** a regra do endereço usa só o primeiro nome e o último sobrenome.
   Quando ele já é de outra pessoa admitida aqui, o fluxo avisa e pergunta quem está entrando. Escrever o
   nome da mesma pessoa de outro jeito também gera a pergunta.
@@ -106,8 +122,10 @@ repetição e de registro existem uma vez só.
 - **Desligamento com sistema fora do ar:** insiste sem limite, com até 4 s entre as tentativas. A chamada
   que abriu o pedido, e as consultas a ele, só respondem quando o sistema voltar. Uma recusa definitiva
   (como `400` ou `403`) não é repetida: os outros sistemas terminam e o pedido fica como `falhou`.
-- **Gemini fora do ar:** depois de cinco tentativas o pedido termina como `falhou`, sem nada criado
-  naquele momento. Basta abrir outro.
+- **Gemini ou diretório fora do ar:** depois de cinco tentativas o pedido termina como `falhou`, sem nada
+  criado naquele momento. Uma leitura do Gemini sem resposta em 60 s conta como uma tentativa. Se a falha for
+  durante uma resposta do RH, a pendência não volta e os dados já informados se perdem. É preciso abrir outro
+  pedido, com tudo.
 - **Admitir quem já está ativo** está fora do escopo, mas gera pergunta, para que um homônimo não receba
   os acessos de outra pessoa.
 
@@ -221,10 +239,11 @@ E `_revogar_o_que_restar`, que faz cada tentativa:
 canais da política, inclusive os sensíveis (`recursos_conhecidos`, em
 [`esteira/politica.py`](esteira/politica.py)). Na nuvem, cobre todas as atribuições do e-mail.
 
-**Por que não depende do modelo:** ele só lê o nome, e `_identificar` confere se é o nome completo que o RH
-escreveu. O e-mail usado na remoção é o do colaborador ativo encontrado no diretório (`_conferir_desligamento`, em [`esteira/leitura.py`](esteira/leitura.py)). Se o
-nome não for encontrado, o fluxo pergunta em vez de remover, e toda remoção leva esse e-mail ou um id
-listado por ele.
+**Por que não depende do modelo:** ele só lê o tipo e o nome. `_conferir_tipo` não deixa o pedido mudar de
+tipo sem perguntar, e `_identificar` confere se o nome é o nome completo que o RH escreveu. O e-mail usado
+na remoção é o do colaborador ativo encontrado no diretório (`_conferir_desligamento`). Se o nome não for
+encontrado, o fluxo pergunta em vez de remover, e toda remoção leva esse e-mail ou um id listado por ele. As
+três funções estão em [`esteira/leitura.py`](esteira/leitura.py).
 
 ## Como rodar
 
@@ -245,9 +264,9 @@ cp .env.example .env
 | `GOOGLE_API_KEY` | sim | Chave do Google AI Studio |
 | `MODELO_LEITOR` | não | Modelo do agente. Em branco: `gemini-3.5-flash-lite` |
 
-O padrão foi escolhido por medição, com 16 mensagens de redação variada: acertou todas depois da
-conferência em código, com 1 a 7 s por leitura. Cada pedido faz uma chamada ao modelo, mais uma por
-resposta do RH. A aprovação do gestor não chama o modelo.
+Medido em 26/12/2026 com 24 mensagens de redação variada, o padrão acertou todas depois da conferência em
+código, com 0,6 a 1,5 s por leitura. Cada pedido faz uma chamada ao modelo, mais uma por resposta do RH. A
+aprovação do gestor não chama o modelo.
 
 ### Subir
 
@@ -308,4 +327,5 @@ uv run pytest testes_esteira    # a esteira
 ```
 
 Os testes da esteira sobem a API e os simuladores em portas livres, com bancos temporários. Só o modelo é
-trocado, por leituras prontas, então eles não usam a chave nem a cota.
+trocado, por leituras prontas, então eles não usam a chave nem a cota. Eles importam o pacote `nimbus`, em
+processos à parte, só para trocar a porta dos simuladores. Nada em `esteira/` o importa.

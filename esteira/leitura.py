@@ -24,8 +24,14 @@ acessos, não corrige e não completa nada.
 Preencha cada campo só com o que está escrito na mensagem, copiando o trecho exato, no gênero e na
 grafia em que aparece. O que não estiver escrito fica null.
 
-- tipo: "admissao" quando alguém entra na empresa; "desligamento" quando alguém sai dela. Qualquer
-  outra coisa (mudança de time, promoção, férias) ou dúvida: null.
+- tipo: um destes valores:
+  - "admissao": a mensagem confirma que alguém entra na empresa;
+  - "desligamento": a mensagem confirma que alguém sai da empresa;
+  - "outro": a entrada ou a saída ainda é incerta ("talvez ele saia", "espere a confirmação"), foi
+    cancelada ou foi engano, ou o assunto é outro, como férias, promoção ou transferência de quem já
+    trabalha aqui;
+  - null: a mensagem não fala disso, ou só completa ou corrige um dado, como o nome ou o time
+    ("mudou, agora é Risco").
 - pessoas: o nome completo, ou o e-mail, de quem entra ou sai. Não inclua gestores, quem escreve o
   pedido nem outras pessoas citadas.
 - time: só o nome do time, área ou squad em que a pessoa vai trabalhar, sem a palavra "time". O
@@ -37,14 +43,17 @@ Exemplo: "A Joana Reis começa dia 5 como analista de produto sênior, com a Lia
 tipo "admissao", pessoas ["Joana Reis"], time null, cargo "analista de produto", nivel "sênior".
 
 Quando a mensagem trouxer PERGUNTA e RESPOSTA, recorte apenas da RESPOSTA. A pergunta só serve para
-entender respostas curtas: a "Qual é o time?", a resposta "Risco" preenche o campo time.
+entender respostas curtas: a "Qual é o time?", a resposta "Risco" preenche o campo time, e o tipo
+fica null.
 """
 
 
 class Leitura(BaseModel):
     """O que o modelo devolve: trechos citados, nunca identificadores nem acessos."""
 
-    tipo: Literal["admissao", "desligamento"] | None = Field(None, description="Tipo do pedido")
+    tipo: Literal["admissao", "desligamento", "outro"] | None = Field(
+        None, description="Tipo do pedido"
+    )
     pessoas: list[str] = Field(default_factory=list, description="Quem entra ou sai")
     time: str | None = Field(None, description="Trecho que cita o time")
     cargo: str | None = Field(None, description="Trecho que cita o cargo, sem o nível")
@@ -87,6 +96,7 @@ leitor = Agent(
     output_schema=Leitura,
     include_contents="none",  # cada leitura vê só a própria mensagem, montada por preparar_leitura
     after_model_callback=_recusar_vazia,
+    timeout=60,  # o cliente do Gemini não tem limite: uma chamada presa vira falha e é repetida
     retry_config=RetryConfig(max_attempts=5, initial_delay=2, max_delay=20, jitter=0),
 )
 
@@ -99,10 +109,24 @@ _LIGACOES = set(
     " time equipe squad area setor cargo nivel".split()
 )
 _PARTICULAS = {"da", "das", "de", "do", "dos"}
-# Podem vir com maiúscula antes de um nome sem fazer parte dele: "Solicito a Admissão Ana Lima".
-_ANTES_DO_NOME = set(
-    "admissao desligamento colaborador colaboradora funcionario funcionaria"
-    " sr sra senhor senhora dr dra".split()
+_TRATAMENTOS = {"sr", "sra", "senhor", "senhora", "dr", "dra", "eng", "prof", "profa"}
+# Entre dois nomes: "Vieira da Silva", "Vieira e Silva", "Vieira A Santos".
+_ENTRE_NOMES = _PARTICULAS | {"a", "o", "e", "di", "del", "la", "van", "von"}
+# Fazem parte do nome mesmo sem a maiúscula: "marcos vieira neto", "MARCOS VIEIRA NETO".
+_SUFIXOS = {"filho", "filha", "neto", "neta", "junior", "jr", "sobrinho", "sobrinha"}
+# Podem vir com maiúscula ao lado de um nome, e nenhuma é sobrenome: rótulos e títulos, datas e
+# começos de linha, saudações e despedidas. Qualquer outra palavra ali gera pergunta.
+_FORA_DO_NOME = _TRATAMENTOS.union(
+    "nome email mail colaborador colaboradora funcionario funcionaria admissao admitir contratacao"
+    " contratar desligamento desligar demissao demitir rescisao solicitacao pedido cadastro ficha"
+    " acesso acessos github tipo motivo observacao obs urgente time equipe squad area setor"
+    " departamento unidade cargo funcao posicao vaga nivel senioridade gestor gestora gerente lider"
+    " responsavel matricula telefone celular documento contrato regime modalidade salario".split(),
+    "data dia inicio previsao entrada saida primeiro ultimo hoje amanha ela ele entra entrara comeca"
+    " comecara inicia iniciara assume atuara trabalhara ficara vai vem sai saira deixa sera precisa"
+    " precisamos solicito solicitamos remover revogar retirar favor por como com no na em".split(),
+    "tarde noite pessoal senhores obrigado obrigada grato grata att atenciosamente cordialmente abs"
+    " abraco abracos recursos humanos nimbus".split(),
 )
 _USADO = "|"  # ocupa o lugar de um trecho já atribuído a um campo; não casa com palavra nenhuma
 
@@ -167,42 +191,62 @@ def _flexoes(nome: str) -> list[set[str]]:
 
 
 def email_corporativo(pessoa: str) -> str | None:
-    """Primeiro nome e último sobrenome, sem acento. None quando falta o sobrenome."""
+    """Primeiro nome e último sobrenome, sem acento. None quando falta o sobrenome.
+
+    Só o começo é filtrado ("da Ana Lima", "Sra. Ana Lima"). A última palavra é sempre sobrenome,
+    mesmo que sem acento pareça uma ligação ("João Pará"), menos a partícula de um nome incompleto
+    ("Rui dos").
+    """
     nomes = [re.sub(r"[^a-z0-9-]", "", _sem_acento(parte)) for parte in pessoa.split()]
-    nomes = [nome for nome in nomes if nome and nome not in _LIGACOES]
-    return f"{nomes[0]}.{nomes[-1]}@nimbus.dev" if len(nomes) > 1 else None
+    nomes = [nome for nome in nomes if nome]
+    while nomes and nomes[0] in _LIGACOES | _TRATAMENTOS:
+        del nomes[0]
+    completo = len(nomes) > 1 and nomes[-1] not in _PARTICULAS
+    return f"{nomes[0]}.{nomes[-1]}@nimbus.dev" if completo else None
 
 
-def _trecho_do_nome(texto: str, nome: list[str], alheias: set[str]) -> tuple[int, int] | None:
+def _trecho_do_nome(
+    texto: str, nome: list[str], alheias: set[str], funcao: list[str]
+) -> tuple[int, int] | None:
     """Início e fim, em palavras, do nome no texto, com o que mais fizer parte dele.
 
     Um trecho maior do que o nome lido quer dizer que a leitura cortou o nome: "Marcos Vieira" não
-    serve para "Marcos Vieira Neto". `alheias` são palavras do time e do cargo, que podem vir
-    coladas ao nome sem ser parte dele.
+    serve para "Marcos Vieira Neto". Se o nome se repete no texto, vale o trecho mais longo.
+
+    `alheias` são as palavras que podem vir coladas ao nome sem ser parte dele. `funcao` é o cargo
+    seguido do nível: só depois dela um "Júnior" antes do nome é o nível, e não o primeiro nome.
     """
     texto = unicodedata.normalize("NFC", texto)
-    partes = _separar(texto)
-    inicio = _achar(palavras(texto), _literal(nome))
-    if inicio is None:
-        return None
-    fim = inicio + len(nome)
+    partes, termos = _separar(texto), palavras(texto)
+    alheias = alheias.union(nome)
 
     def colada(i: int) -> bool:
-        return 0 < i < len(partes) and texto[partes[i - 1].end() : partes[i].start()].isspace()
+        """Entre esta palavra e a anterior só há espaço, quebra de linha ou um hífen."""
+        vao = texto[partes[i - 1].end() : partes[i].start()] if 0 < i < len(partes) else ""
+        return vao.isspace() or vao == "-"
 
     def de_nome(i: int) -> bool:
+        """A maiúscula indica um nome, menos em sigla ("RH") ou se o texto todo está em maiúsculas."""
         termo = partes[i].group()
-        return termo.istitle() and _sem_acento(termo) not in alheias
+        sigla = termo.isupper() and 1 < len(termo) < 4
+        maiuscula = termo[0].isupper() and not sigla and not texto.isupper()
+        return maiuscula and termos[i] not in alheias
 
-    seguinte = fim
-    if colada(seguinte) and partes[seguinte].group() in _PARTICULAS:
-        seguinte += 1
-    if colada(seguinte) and de_nome(seguinte):
-        fim = seguinte + 1
-    # Antes do nome, a maiúscula de começo de frase ("Desligamento Marcos Vieira") não conta.
-    if colada(inicio) and colada(inicio - 1) and de_nome(inicio - 1):
-        inicio -= 1
-    return inicio, fim
+    def trecho(inicio: int) -> tuple[int, int]:
+        fim = seguinte = inicio + len(nome)
+        while colada(seguinte) and colada(seguinte + 1) and termos[seguinte] in _ENTRE_NOMES:
+            seguinte += 1
+        # Sem a maiúscula, o sufixo só vale depois do nome: "o novo júnior Rui Lima" fala do nível.
+        if colada(seguinte) and (de_nome(seguinte) or termos[seguinte] in _SUFIXOS):
+            fim = seguinte + 1
+        # Antes do nome, a maiúscula de começo de frase ("Desligamento Marcos Vieira") não conta.
+        depois_da_funcao = bool(funcao) and termos[max(0, inicio - len(funcao)) : inicio] == funcao
+        if colada(inicio) and colada(inicio - 1) and de_nome(inicio - 1) and not depois_da_funcao:
+            inicio -= 1
+        return inicio, fim
+
+    inicios = [i for i in range(len(termos)) if termos[i : i + len(nome)] == nome]
+    return max(map(trecho, inicios), key=lambda t: t[1] - t[0], default=None)
 
 
 def _identificar(
@@ -215,14 +259,16 @@ def _identificar(
     """
     termos = palavras(texto)
     conhecido = palavras(anterior or "")
-    alheias = _ANTES_DO_NOME.union(palavras(f"{leitura.time or ''} {leitura.cargo or ''}"))
+    citadas = palavras(f"{leitura.time or ''} {leitura.cargo or ''} {leitura.nivel or ''}")
+    alheias = _FORA_DO_NOME.union(citadas) - _SUFIXOS
+    funcao = palavras(f"{leitura.cargo} {leitura.nivel}") if leitura.cargo and leitura.nivel else []
     novos: dict[str, str] = {}
     duvida = False
     for nome in leitura.pessoas:
         lido = palavras(nome)
         if not lido:
             continue
-        trecho = _trecho_do_nome(texto, lido, alheias)
+        trecho = _trecho_do_nome(texto, lido, alheias, funcao)
         if trecho is None:
             # Repetir o nome que estava na pergunta não é citar ninguém; trazer outro, é erro.
             repetido = lido == conhecido or _achar(palavras(pergunta), _literal(lido)) is not None
@@ -245,6 +291,17 @@ def _identificar(
     return next(iter(novos.values()), anterior), None, termos
 
 
+def _conferir_tipo(anterior: str | None, lido: str | None) -> str | None:
+    """O tipo do pedido, ou None quando é preciso perguntar.
+
+    Como no nome, um tipo diferente do que já se sabia derruba o anterior: adotar o novo direto
+    faria uma leitura errada desligar alguém. "outro" também derruba, e nunca sai daqui.
+    """
+    if lido is None:
+        return anterior
+    return lido if lido != "outro" and anterior in (None, lido) else None
+
+
 async def conferir(
     leitura: Leitura, texto: str, anterior: Pedido, pergunta: str = ""
 ) -> Conferencia:
@@ -252,7 +309,7 @@ async def conferir(
 
     Trecho que não está no texto é tratado como não citado: é o que impede um valor inventado.
     """
-    pedido = anterior.model_copy(update={"tipo": anterior.tipo or leitura.tipo})
+    pedido = anterior.model_copy(update={"tipo": _conferir_tipo(anterior.tipo, leitura.tipo)})
     pedido.pessoa, falta_pessoa, termos = _identificar(leitura, texto, anterior.pessoa, pergunta)
     perguntas = [falta_pessoa] if falta_pessoa else []
 

@@ -96,6 +96,159 @@ def test_modelo_que_troca_o_nome_nao_admite(amb):
     assert amb.escritas() == []
 
 
+# Tipo do pedido. "outro" é a leitura de um pedido incerto, cancelado ou sobre outro assunto
+
+
+@pytest.mark.parametrize(
+    ("texto", "tipo"),
+    [
+        ("Errei, na verdade é uma admissão: Marcos Vieira", "admissao"),
+        ("Me enganei, não é desligamento, são férias. É o Marcos Vieira.", "outro"),
+    ],
+)
+def test_tipo_corrigido_ou_negado_nao_desliga(amb, texto, tipo):
+    antes = amb.estado(MARCOS)
+    p = amb.abrir("Desligamento do Marcos.", desligamento("Marcos"))
+    p = amb.responder(p, {"texto": texto}, {"tipo": tipo, "pessoas": ["Marcos Vieira"]}).json()
+    assert espera_dado(p)
+    assert p["pedido"]["tipo"] is None
+    assert amb.estado(MARCOS) == antes
+    assert amb.escritas() == []
+    # O nome ficou guardado: basta dizer o tipo.
+    p = amb.responder(p, {"texto": "Desligamento mesmo."}, {"tipo": "desligamento"}).json()
+    assert p["situacao"] == "concluido"
+    assert amb.verificar(MARCOS, "--desligado") == 0
+
+
+def test_admissao_cancelada_nao_cria_acesso(amb):
+    p = amb.abrir(
+        "Admissão da Carla Mendes, engenheira de software plena.",
+        admissao("Carla Mendes", None, "engenheira de software", "plena"),
+    )
+    texto = "Pode cancelar, ela não vai mais entrar. Era no time de Risco."
+    p = amb.responder(p, {"texto": texto}, {"tipo": "outro", "time": "Risco"}).json()
+    assert espera_dado(p)
+    p = amb.responder(p, {"texto": "Nenhum dos dois."}, {"tipo": "outro"}).json()
+    assert espera_dado(p)
+    assert amb.escritas() == []
+
+
+@pytest.mark.parametrize(
+    ("texto", "tipo"),
+    [
+        ("A Carla Mendes muda para Risco, como engenheira de software plena.", "outro"),
+        ("Solicitação: Carla Mendes, engenheira de software plena no time de Risco.", None),
+    ],
+)
+def test_pedido_sem_tipo_guarda_os_dados_e_pergunta(amb, texto, tipo):
+    leitura = admissao("Carla Mendes", "Risco", "engenheira de software", "plena")
+    p = amb.abrir(texto, leitura | {"tipo": tipo})
+    assert espera_dado(p)
+    assert p["pedido"]["tipo"] is None
+    assert amb.escritas() == []
+    p = amb.responder(p, {"texto": "É uma admissão."}, {"tipo": "admissao"}).json()
+    assert p["situacao"] == "concluido"
+    assert amb.perfil("carla.mendes@nimbus.dev", "risco", "engenheiro-de-software", "pleno") == 0
+
+
+# O que está escrito ao lado do nome
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Admissão\nNome: Carla Mendes\nTime: Risco\nCargo: Engenheira de software\nNível: Plena",
+        "Admissão. Nome: Carla Mendes Time: Risco Cargo: Engenheira de software Nível: Plena",
+        "Admissão\r\nCarla Mendes\r\nE-mail: carla@exemplo.com\r\nEngenheira de software plena, Risco",
+        "Nova Contratação\nCarla Mendes\nPlena\nEngenheira de software\nRisco\n10/03",
+        "Admissão da Carla Mendes\nEntra em 10/03\nEngenheira de software plena no time de Risco",
+        "Admissão: Carla Mendes\nA Carla será engenheira de software plena no time de Risco.",
+        "A Engenheira de Software Plena Carla Mendes entra no time de Risco.",
+    ],
+)
+def test_pedido_completo_em_outros_formatos_conclui(amb, texto):
+    leitura = admissao("Carla Mendes", "Risco", "engenheira de software", "plena")
+    p = amb.abrir(texto, leitura)
+    assert (p["situacao"], p["pendencia"]) == ("concluido", None)
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "O novo júnior Caio Reis entra como analista de produto no time de Risco.",
+        "Entra em Risco o Analista de Produto Júnior Caio Reis.",
+    ],
+)
+def test_nivel_junior_antes_do_nome_conclui(amb, texto):
+    p = amb.abrir(texto, admissao("Caio Reis", "Risco", "analista de produto", "júnior"))
+    assert (p["situacao"], p["pendencia"]) == ("concluido", None)
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Desligamento\nColaborador: Marcos Vieira\nTime: Pagamentos\nÚltimo dia: 30/04",
+        "Desligamento\nMarcos Vieira\nSaída: 30/04",
+        "Desligamento do Marcos Vieira\nAtenciosamente, RH",
+        "Favor DESLIGAR Marcos Vieira\nRH",
+    ],
+)
+def test_desligamento_em_outros_formatos_conclui(amb, texto):
+    assert amb.abrir(texto, desligamento("Marcos Vieira"))["situacao"] == "concluido"
+    assert amb.verificar(MARCOS, "--desligado") == 0
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Desligamento do Marcos Vieira Júnior.",
+        "Desligamento do Júnior Marcos Vieira.",
+        "Desligamento do Marcos Vieira\nNeto, dia 30.",
+        "Desligamento do Marcos Vieira Neto: último dia 30/04.",
+        "DESLIGAMENTO DO MARCOS VIEIRA NETO.",
+        "Desligamento do Marcos Vieira e Silva.",
+        "Desligamento do Marcos Vieira-Santos.",
+        "Desligamento do MARCOS VIEIRA SANTOS, último dia 30/04.",
+        "Assunto: saída de Marcos Vieira.\nO último dia do Marcos Vieira Santos é 30/04.",
+    ],
+)
+def test_nome_cortado_nao_desliga(amb, texto):
+    antes = amb.estado(MARCOS)
+    # O "Júnior" do nome pode ser lido também como nível.
+    p = amb.abrir(texto, desligamento("Marcos Vieira") | {"nivel": "Júnior"})
+    assert espera_dado(p)
+    assert amb.estado(MARCOS) == antes
+    assert amb.escritas() == []
+
+
+# E-mail
+
+
+@pytest.mark.parametrize(
+    ("pessoa", "email"),
+    [
+        ("João Pará", "joao.para"),
+        ("Li Na", "li.na"),
+        ("Sra. Lia Prado", "lia.prado"),
+        ("Dra. Vera Lopes", "vera.lopes"),
+        ("Rui dos Santos", "rui.santos"),
+    ],
+)
+def test_email_usa_o_primeiro_nome_e_o_ultimo_sobrenome(amb, pessoa, email):
+    leitura = admissao(pessoa, "Risco", "analista de produto", "júnior")
+    p = amb.abrir(f"Admissão: {pessoa}, analista de produto júnior no time de Risco.", leitura)
+    assert p["situacao"] == "concluido"
+    assert amb.perfil(f"{email}@nimbus.dev", "risco", "analista-de-produto", "junior") == 0
+
+
+@pytest.mark.parametrize("pessoa", ["Rui dos", "Sra. Carla"])
+def test_nome_sem_sobrenome_vira_pergunta(amb, pessoa):
+    leitura = admissao(pessoa, "Risco", "analista de produto", "júnior")
+    p = amb.abrir(f"Admissão: {pessoa}, analista de produto júnior no time de Risco.", leitura)
+    assert espera_dado(p)
+    assert amb.escritas() == []
+
+
 # Titular do e-mail
 
 
@@ -284,6 +437,18 @@ def test_recusa_definitiva_termina_e_nao_derruba_os_outros(amb):
     ]  # fmt: skip
     assert len(negadas) == 1
     assert amb.estado(PRISCILA) == VAZIO | {"email": True}
+
+
+# Gemini sem resposta
+
+
+def test_leitura_presa_e_repetida(amb):
+    iara = admissao("Iara Lopes", "Risco", "analista de produto", "pleno")
+    p = amb.abrir(
+        "Admissão da Iara Lopes, analista de produto pleno em Risco.", {"presa": True}, iara
+    )
+    assert p["situacao"] == "concluido"
+    assert amb.perfil("iara.lopes@nimbus.dev", "risco", "analista-de-produto", "pleno") == 0
 
 
 # Identificador do pedido

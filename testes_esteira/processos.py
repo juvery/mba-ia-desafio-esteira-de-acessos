@@ -1,9 +1,11 @@
 """Processos usados pelos testes. Uso: python processos.py <sistemas|diretorio|api> <pasta> <portas>
 
 A API é a de verdade, com o ADK, os bancos e as chamadas reais. Só o modelo é trocado: cada leitura
-sai de <pasta>/leituras.json. Assim os testes não gastam cota nem dependem do que o Gemini responde.
+sai de <pasta>/leituras.json, e {"presa": true} é uma chamada que nunca responde. Assim os testes
+não gastam cota nem dependem do que o Gemini responde.
 """
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -57,10 +59,14 @@ def _api(pasta: Path, porta: int, sistemas_: int, diretorio: int) -> None:
             arquivo = pasta / "leituras.json"
             proxima, *resto = json.loads(arquivo.read_text(encoding="utf-8"))
             arquivo.write_text(json.dumps(resto), encoding="utf-8")
+            if "presa" in proxima:
+                await asyncio.sleep(3600)
             parte = types.Part(text=json.dumps(proxima))
             yield LlmResponse(content=types.Content(role="model", parts=[parte]))
 
     leitura.leitor.model = Roteiro(model="roteiro")
+    if leitura.leitor.timeout:  # só encolhe o limite que a aplicação tiver
+        leitura.leitor.timeout = 3
     from esteira import sistemas, workflow  # depois da troca: o grafo copia o agente ao ser montado
 
     class Recusa(httpx.AsyncHTTPTransport):
