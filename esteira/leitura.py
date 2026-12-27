@@ -289,6 +289,23 @@ def _cita_nome_parecido(texto: str, conhecido: list[str], alheias: set[str]) -> 
     return False
 
 
+def _corrige_o_nome(texto: str, conhecido: list[str], alheias: set[str]) -> bool:
+    """Uma frase fala do nome e traz outra palavra com maiúscula: "O sobrenome é Viana, não Vieira".
+
+    Siglas curtas, como "RH", não contam.
+    """
+    alheias = alheias.union(conhecido, _LIGACOES)
+    for frase in re.split(r"[.;!?\n]", texto):
+        termos = palavras(frase)
+        if {"nome", "sobrenome"}.isdisjoint(termos):
+            continue
+        for parte, termo in zip(_separar(frase), termos, strict=True):
+            sigla = parte.group().isupper() and 1 < len(termo) < 4
+            if parte.group()[0].isupper() and not sigla and termo not in alheias:
+                return True
+    return False
+
+
 def _identificar(
     leitura: Leitura, texto: str, anterior: str | None, pergunta: str
 ) -> tuple[str | None, str | None, list[str]]:
@@ -325,6 +342,7 @@ def _identificar(
 
     if anterior and not novos:
         duvida = duvida or _cita_nome_parecido(texto, conhecido, alheias)
+        duvida = duvida or _corrige_o_nome(texto, conhecido, alheias)
     if len(novos) > 1 or (novos and anterior):
         nomes = " e ".join([*([anterior] if anterior else []), *novos.values()])
         aviso = f"Cada pedido trata de uma pessoa só, e este cita {nomes}. De quem ele é?"

@@ -128,11 +128,14 @@ repetição e de registro existem uma vez só.
   foi lida só como o time, dez vezes em dez. Por isso o código também procura no texto uma parte do nome
   conhecido junto de outro nome, como "Carla Mendonça" ou "Marco Vieira" (`_cita_nome_parecido`), e pergunta. Em
   troca, citar outra pessoa com um nome em comum ("a gestora dele é a Helena Vieira") gera a pergunta.
-- **Limites da correção de nome.** O código não percebe a que traz só o sobrenome novo ("O sobrenome é Viana, não
-  Vieira"), a que começa a frase com um nome a mais ("João Rodrigo Salles é o nome completo"), a que não tem nada
-  em comum com o nome anterior, nem a escrita toda em minúsculas. Nesses casos, só o modelo pode perceber. Se ele
-  também não perceber, o pedido segue com o nome anterior: cria os acessos dessa pessoa, na admissão, ou os
-  revoga, no desligamento.
+- **Correção só do sobrenome.** "Desligamento. O sobrenome é Viana, não Vieira" foi lida sem nome nenhum, cinco
+  vezes em cinco. Por isso o código também pergunta quando uma frase com "nome" ou "sobrenome" traz outra palavra
+  com maiúscula, menos as siglas curtas, como "RH" (`_corrige_o_nome`). Em troca, uma resposta certa que fale em
+  "nome" pode gerar uma pergunta a mais, como "Confirmo o nome" ou "O nome do gestor é Otávio Lins".
+- **Limites da correção de nome.** O código não percebe a que não usa "nome" nem "sobrenome" e não junta o nome
+  antigo ao novo ("Trocar Marcos por Mário", "O correto é Viana"), nem a escrita toda em minúsculas. Nesses casos,
+  só o modelo pode perceber. Se ele também não perceber, o pedido segue com o nome anterior: cria os acessos dessa
+  pessoa, na admissão, ou os revoga, no desligamento.
 - **Palavra com maiúscula ao lado do nome** pode ser uma parte dele que a leitura cortou, como em "Marcos Vieira
   Neto". Ela gera pergunta, mesmo na linha de baixo ou entre um rótulo e o nome ("Admissão: Contratamos Carla
   Mendes"), porque perguntar é melhor do que desligar a pessoa errada. Não contam as siglas curtas, como "RH",

@@ -144,6 +144,71 @@ def test_resposta_que_cita_outra_pessoa_preserva_o_nome(amb, texto, pessoas):
     assert amb.verificar(MARCOS, "--desligado") == 0
 
 
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Desligamento. O sobrenome é Viana, não Vieira.",
+        "Desligamento. Viana é o sobrenome correto.",
+        "Desligamento. O nome correto é João Souza.",
+        "É desligamento.\nSobrenome: Viana",
+    ],
+)
+def test_nome_corrigido_sem_repetir_o_anterior_nao_desliga(amb, texto):
+    antes = amb.estado(MARCOS)
+    p = amb.abrir("Solicitação para Marcos Vieira.", {"tipo": None, "pessoas": ["Marcos Vieira"]})
+    # Foi assim que o Gemini leu a primeira frase: sem o tipo e sem nome nenhum.
+    p = amb.responder(p, {"texto": texto}, {"pessoas": []}).json()
+    assert espera_dado(p)
+    assert p["pedido"]["pessoa"] is None
+    # Confirmar o tipo não traz o Marcos de volta, nem depois de um reinício.
+    amb.reiniciar_api()
+    p = amb.responder(p, {"texto": "Desligamento."}, desligamento()).json()
+    assert espera_dado(p)
+    assert p["pedido"]["pessoa"] is None
+    assert amb.estado(MARCOS) == antes
+    assert amb.escritas() == []
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Dados. O sobrenome é Saldanha, não Salles.",
+        "Dados. O sobrenome dele é Saldanha, com D.",
+        "Dados. João Rodrigo Salles é o nome completo.",
+    ],
+)
+def test_nome_corrigido_sem_repetir_o_anterior_nao_admite(amb, texto):
+    p = amb.abrir(
+        "Admissão do Rodrigo Salles como analista de produto pleno.",
+        admissao("Rodrigo Salles", None, "analista de produto", "pleno"),
+    )
+    p = amb.responder(p, {"texto": texto}, {"pessoas": [], "time": "Dados"}).json()
+    assert espera_dado(p)
+    assert (p["pedido"]["pessoa"], p["pedido"]["time"]) == (None, "dados")
+    assert amb.escritas() == []
+    # O nome completo destrava o pedido, e só a pessoa certa recebe os acessos.
+    p = amb.responder(p, {"texto": "Rodrigo Saldanha"}, {"pessoas": ["Rodrigo Saldanha"]}).json()
+    assert p["situacao"] == "concluido"
+    assert amb.perfil("rodrigo.saldanha@nimbus.dev", "dados", "analista-de-produto", "pleno") == 0
+    assert amb.estado("rodrigo.salles@nimbus.dev") == VAZIO
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Desligamento. O nome está certo.",
+        "Desligamento. O sobrenome é Vieira mesmo.",
+        "Desligamento, e o RH já conferiu o nome.",
+        "Desligamento. O nome confere. A gestora dele é a Helena Braga.",
+    ],
+)
+def test_resposta_que_confirma_o_nome_desliga(amb, texto):
+    p = amb.abrir("Solicitação para Marcos Vieira.", {"tipo": None, "pessoas": ["Marcos Vieira"]})
+    p = amb.responder(p, {"texto": texto}, desligamento()).json()
+    assert p["situacao"] == "concluido"
+    assert amb.verificar(MARCOS, "--desligado") == 0
+
+
 # Tipo do pedido. "outro" é a leitura de um pedido incerto, cancelado ou sobre outro assunto
 
 
